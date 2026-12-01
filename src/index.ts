@@ -8,6 +8,26 @@ export {
 } from './auth/index.js';
 export type { AuthStrategy, RequestData, TokenProvider } from './auth/index.js';
 
+// Tenant tokens
+export {
+  TENANT_TOKEN_PREFIX,
+  TenantTokenAuth,
+  TenantTokenSource,
+  bearerErrors,
+  generateTenantSigningKey,
+  isInvalidTokenChallenge,
+  signTenantToken,
+  tenantTokenFetch,
+} from './tenantTokens.js';
+export type {
+  SignTenantTokenOptions,
+  TenantPrivateKey,
+  TenantSigningKeyPair,
+  TenantTokenAnchor,
+  TenantTokenFetchOptions,
+  TenantTokenSourceOptions,
+} from './tenantTokens.js';
+
 // Config
 export type { FoxnoseConfig, RetryConfig } from './config.js';
 export { createConfig, DEFAULT_RETRY_CONFIG, DEFAULT_USER_AGENT, SDK_VERSION } from './config.js';
@@ -55,7 +75,17 @@ export type {
   VectorFieldSearchOptions,
   HybridSearchOptions,
   BoostedSearchOptions,
+  WriteProvenance,
 } from './flux/index.js';
+export {
+  MalformedTrustMetadataError,
+  getRecordTrust,
+  getFileTrust,
+  getUntrustedFields,
+  isRecognizedRecordTrust,
+  isRecognizedFileTrust,
+} from './flux/index.js';
+export type { RecordTrust, FileContentTrust, FileRegion, FileContentFlag } from './flux/index.js';
 export type {
   VectorSearch,
   VectorFieldSearch,
@@ -216,8 +246,46 @@ export type {
   ManagementAPIKeyRef,
   FluxAPIKeyRef,
   APIRef,
+  TenantSigningKey,
+  TenantSigningKeyList,
+  TenantSigningKeyCreated,
+  TenantSigningKeyCreateRequest,
+  TenantSigningKeyUpdateRequest,
+  TenantTokenRevocation,
+  TenantLimits,
+  TenantLimitValues,
+  GuardrailsUntrustedField,
+  ResourceGuardrailsSummary,
+  RevisionGuardrailsSummary,
+  GuardrailsPolicyBody,
+  GuardrailsPolicy,
+  GuardrailsDeliveredBy,
+  GuardrailsFinding,
+  GuardrailsWhy,
+  GuardrailsWriter,
+  GuardrailsTaintedField,
+  HeldRevision,
+  HeldRevisionList,
+  HeldRevisionStatus,
+  HeldRevisionDecision,
+  HeldRevisionRef,
+  GuardrailsBatchItemResult,
+  GuardrailsBatchResult,
+  GuardrailsUsage,
+  GuardrailsReviewItem,
+  GuardrailsReviewQueue,
+  RevisionGuardrails,
+  MarkReviewedResult,
+  GuardrailsCatalog,
 } from './management/models.js';
 
-export { resolveKey, nestedFieldMeta, parseFindingEvidence } from './management/models.js';
+export {
+  resolveKey,
+  nestedFieldMeta,
+  parseFindingEvidence,
+  getResourceGuardrailsSummary,
+  getRevisionGuardrailsSummary,
+  GUARDRAILS_POLICY_FIELDS,
+} from './management/models.js';
 
 export { SDK_VERSION as VERSION } from './config.js';

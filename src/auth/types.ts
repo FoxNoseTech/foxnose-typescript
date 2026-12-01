@@ -13,6 +13,16 @@ export interface RequestData {
  */
 export interface AuthStrategy {
   buildHeaders(request: RequestData): Record<string, string>;
+  /**
+   * Optional. Called on a `401`: `true` sends the request once more with headers
+   * built again. `failedAuthorization` is the `Authorization` header the refused
+   * request carried.
+   */
+  refreshAfterUnauthorized?(
+    status: number,
+    headers: Headers,
+    failedAuthorization: string | undefined,
+  ): boolean;
 }
 
 /**

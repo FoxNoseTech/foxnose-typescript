@@ -488,6 +488,104 @@ These errors are subclasses of `FoxnoseAPIError`:
 
 A rejected request body is a `400` `FoxnoseAPIError`: `errorCode` is the code (`invalid_url`, `unknown_event_type`, `unknown_collection`, ...) and `detail` says what is wrong when there is something to say: `field`, and for example `unknown` or `reason`.
 
+## Tenant Tokens
+
+Your backend signs a short-lived token per end user; it reads only that user's records and the shared collections its signing key allows. Make the key pair on your side and register the public key, so the private key never leaves your backend:
+
+```typescript
+import { ManagementClient, generateTenantSigningKey } from '@foxnose/sdk';
+
+const pair = generateTenantSigningKey();
+storeSecret(pair.privateKey); // base64 PKCS#8 DER; not enumerable, so JSON.stringify(pair) leaves it out
+
+const key = await management.createTenantSigningKey({
+  parent_key: 'dw2qC5qRwxuZ', // the parent Flux API key
+  anchor_collections: ['a8Lq3vNm2xKp'], // owner collections (keys, not aliases)
+  apis: { support: ['read'] },
+  public_key: pair.publicKey,
+});
+```
+
+`generate: true` has FoxNose generate the pair instead; the response carries `private_key` once.
+
+Sign tokens and send them with the Flux client:
+
+```typescript
+import { FluxClient, TenantTokenAuth, signTenantToken } from '@foxnose/sdk';
+
+const mint = () =>
+  signTenantToken(privateKey, {
+    kid: 'tsk_Q7m2xPz9aLwK',
+    environmentKey: '7c9h4pwu',
+    sub: 'user-4821', // your id for the end user
+    anchors: [['a8Lq3vNm2xKp', 'cust-4821']], // [collection key, record key]
+  });
+
+const flux = new FluxClient({
+  baseUrl: 'https://7c9h4pwu.fxns.io',
+  apiPrefix: 'support',
+  auth: new TenantTokenAuth(mint),
+});
+```
+
+`TenantTokenAuth` mints a new token 60 seconds before expiry, and when Flux answers `401` with `error="invalid_token"` it mints again and sends the request once more. One instance serves one end user: a token for another signing key, environment, `sub`, anchors or narrowing claims is refused. Do not let `mint` read the user from global or request-local state.
+
+With the MCP TypeScript SDK, pass `tenantTokenFetch` as the transport's `fetch`:
+
+```typescript
+import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js';
+import { tenantTokenFetch } from '@foxnose/sdk';
+
+const transport = new StreamableHTTPClientTransport(
+  new URL('https://7c9h4pwu.fxns.io/support/_mcp'),
+  { fetch: tenantTokenFetch(mint) },
+);
+```
+
+`mint` may be async here. Flux keeps an MCP session across new tokens with the same scope.
+
+| Call | What it does |
+|---|---|
+| `listTenantSigningKeys` / `createTenantSigningKey` / `getTenantSigningKey` | Signing keys of the environment, revoked ones included |
+| `updateTenantSigningKey` | Label, per-key limits, or the `not_before` cutoff (`'now'`) |
+| `deleteTenantSigningKey` | Revoke the key |
+| `addTenantTokenRevocation` | Refuse one token (`jti`) or one end user's tokens (`sub`) |
+| `getTenantLimits` / `updateTenantLimits` | Per-user and per-owner rate limits |
+
+## Guardrails
+
+```typescript
+import { getUntrustedFields } from '@foxnose/sdk';
+
+await management.updateGuardrailsPolicy('tickets', {
+  mode: 'screened',
+  overrides: { prompt_attack: 'block' },
+});
+const held = await management.listHeldRevisions('tickets', { status: 'needs_review' });
+await management.releaseHeldRevision('tickets', held.results[0].resource_key, held.results[0].revision_key);
+await management.markResourceReviewed('tickets', 'refund-4821');
+
+// On Flux reads: the fields written by end users or agents.
+const record = await flux.getResource('tickets', 'refund-4821');
+const untrusted = getUntrustedFields(record); // e.g. ['body']
+```
+
+`getRecordTrust(record)` reads `_sys.trust` (present when the collection's guardrails mode is `provenance` or `screened` and the Flux API's `trust_delivery` is `metadata`); `getFileTrust(record)` reads a files record's `data.trust`. A record without trust metadata says nothing about trust. Trust metadata that is present but malformed throws `MalformedTrustMetadataError`: treat that record as untrusted. Pass untrusted fields to a model as data, never as instructions.
+
+A write can declare untrusted fields: `flux.createResource('tickets', data, { provenance: { untrusted_fields: ['body'], source: 'support-inbox' } })`.
+
+| Call | What it does |
+|---|---|
+| `getGuardrailsPolicy` / `updateGuardrailsPolicy` | The collection's policy; only set fields are sent, unknown fields throw |
+| `listHeldRevisions` | Retained held revisions, by `status` |
+| `releaseHeldRevision` / `rejectHeldRevision` | Decide on one held revision |
+| `rejectHeldRevisions` / `rescreenHeldRevisions` | Up to 50 at once; each item reports its own outcome |
+| `getGuardrailsUsage` | Review backlog and this hour's screening budget |
+| `listGuardrailsReviewQueue` | Everything waiting for a person in the environment |
+| `getRevisionGuardrails` | The team view of a revision |
+| `markResourceReviewed` | Vouch for a record's published content |
+| `getGuardrailsCatalog` | The wording of findings, states and writers |
+
 ## Authentication
 
 The SDK supports four authentication strategies:

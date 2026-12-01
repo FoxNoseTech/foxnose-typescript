@@ -5,6 +5,7 @@ export type {
   VectorFieldSearchOptions,
   HybridSearchOptions,
   BoostedSearchOptions,
+  WriteProvenance,
 } from './client.js';
 export { SearchMode, buildSearchBody, mergeExtra } from './models.js';
 export type {
@@ -17,3 +18,16 @@ export type {
   UploadSignature,
   UploadStatus,
 } from './models.js';
+export {
+  MalformedTrustMetadataError,
+  getRecordTrust,
+  getFileTrust,
+  getUntrustedFields,
+  isRecognizedRecordTrust,
+  isRecognizedFileTrust,
+  pointerField,
+  dottedField,
+  RECORD_TRUST_SOURCE,
+  FILE_TRUST_SOURCE,
+} from './trust.js';
+export type { RecordTrust, FileContentTrust, FileRegion, FileContentFlag } from './trust.js';

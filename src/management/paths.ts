@@ -66,6 +66,26 @@ export function managementPaths(environmentKey: string) {
     webhookEventRoot: (eventId: string) =>
       `/v1/${environmentKey}/webhooks/events/${encodeURIComponent(eventId)}`,
 
+    // Tenant token paths
+    tenantSigningKeysRoot: () => `/v1/${environmentKey}/tenant-signing-keys`,
+    tenantSigningKeyRoot: (kid: string) =>
+      `/v1/${environmentKey}/tenant-signing-keys/${encodeURIComponent(kid)}`,
+    tenantLimitsRoot: () => `/v1/${environmentKey}/tenant-limits`,
+
+    // Guardrails paths
+    guardrailsPolicyRoot: (collectionKey: string) =>
+      `/v1/${environmentKey}/collections/${collectionKey}/guardrails-policy`,
+    guardrailsHeldRoot: (collectionKey: string) =>
+      `/v1/${environmentKey}/collections/${collectionKey}/guardrails/held`,
+    guardrailsUsageRoot: (collectionKey: string) =>
+      `/v1/${environmentKey}/collections/${collectionKey}/guardrails/usage`,
+    revisionGuardrailsRoot: (collectionKey: string, resourceKey: string, revisionKey: string) =>
+      `/v1/${environmentKey}/collections/${collectionKey}/resources/${resourceKey}/revisions/${revisionKey}/guardrails`,
+    resourceGuardrailsRoot: (collectionKey: string, resourceKey: string) =>
+      `/v1/${environmentKey}/collections/${collectionKey}/resources/${resourceKey}/guardrails`,
+    guardrailsReviewRoot: () => `/v1/${environmentKey}/guardrails/review`,
+    guardrailsCatalogRoot: () => `/v1/${environmentKey}/guardrails/catalog`,
+
     // Caller's own permissions
     myPermissionsRoot: () => `/v1/${environmentKey}/permissions/me`,
 

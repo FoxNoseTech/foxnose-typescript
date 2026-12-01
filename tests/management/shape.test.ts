@@ -3,7 +3,11 @@ import fs from 'node:fs';
 import path, { dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import type { UploadSignature } from '../../src/flux/models.js';
-import type { FolderSummary, ResourceSummary } from '../../src/management/models.js';
+import type {
+  FolderSummary,
+  GuardrailsReviewItem,
+  ResourceSummary,
+} from '../../src/management/models.js';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const modelsSrc = fs.readFileSync(path.resolve(here, '../../src/management/models.ts'), 'utf-8');
@@ -72,5 +76,25 @@ describe('UploadSignature — type-level', () => {
     };
     const complete: Required<UploadSignature> = grant;
     expect(complete.upload_id).toBe('up_eu1_1');
+  });
+});
+
+// Type-level guard, checked by `pnpm run typecheck`: a review-queue item keeps the
+// field types of a held revision. Each assignment fails to compile if a field
+// degrades to `unknown`.
+describe('GuardrailsReviewItem keeps held-revision field types', () => {
+  it('compiles with typed fields', () => {
+    const item: GuardrailsReviewItem = {
+      collection: 'c',
+      resource_key: 'r',
+      revision_key: 'v',
+      verdict: 'suspicious',
+      why: [{ code: 'suspicious', text: 'x' }],
+    };
+    const revision: string | undefined = item.revision_key;
+    const verdict: string | null | undefined = item.verdict;
+    const firstWhy: string | undefined = item.why?.[0]?.text;
+    const reasons: string[] | undefined = item.reasons;
+    expect([revision, verdict, firstWhy, reasons]).toEqual(['v', 'suspicious', 'x', undefined]);
   });
 });

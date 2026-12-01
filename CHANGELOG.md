@@ -7,6 +7,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **Tenant tokens.** `signTenantToken(privateKey, options)` signs an `fxt_` token for one end user with a tenant signing key's private key (ES256, 64-byte `R || S` signature, the claim set of the Flux API reference). `generateTenantSigningKey()` makes a P-256 key pair locally, so the private key never has to leave your backend; its `privateKey` is not enumerable. Options that break a rule every token must follow throw.
+- `TenantTokenSource` caches the token a `mint` function returns, mints a new one 60 seconds before expiry, and shares one in-flight mint between concurrent callers. One source serves one end user: a minted token for another signing key, environment, `sub`, anchors or narrowing claims is refused.
+- `TenantTokenAuth` sends the token with `FluxClient`; on a `401` with `error="invalid_token"` it mints again and sends the request once more. `tenantTokenFetch(mint)` returns a `fetch` with the same behaviour for HTTP clients that take one, such as the MCP TypeScript SDK's `StreamableHTTPClientTransport`.
+- **Tenant signing keys and limits** on `ManagementClient`: `listTenantSigningKeys`, `createTenantSigningKey`, `getTenantSigningKey`, `updateTenantSigningKey`, `deleteTenantSigningKey`, `addTenantTokenRevocation`, `getTenantLimits`, `updateTenantLimits`. The `private_key` of a create response is not enumerable.
+- **Guardrails** on `ManagementClient`: `getGuardrailsPolicy`, `updateGuardrailsPolicy` (unknown fields throw; only set fields are sent), `listHeldRevisions`, `releaseHeldRevision`, `rejectHeldRevision`, `rejectHeldRevisions`, `rescreenHeldRevisions`, `getGuardrailsUsage`, `listGuardrailsReviewQueue`, `getRevisionGuardrails`, `markResourceReviewed` and `getGuardrailsCatalog`, with typed responses.
+- `getResourceGuardrailsSummary` and `getRevisionGuardrailsSummary` read the `guardrails` object of records and revisions as typed summaries. The field itself is unchanged.
+- **Trust metadata on Flux reads:** `getRecordTrust` (`_sys.trust`), `getFileTrust` (a files record's `data.trust`) and `getUntrustedFields`. Trust metadata that is present but malformed throws `MalformedTrustMetadataError`; an unrecognised version or source taints every field.
+- `provenance` option on `FluxClient.createResource` and `updateResource` declares untrusted fields for the collection's guardrails.
+- `APIInfo.trust_delivery`.
+- An `AuthStrategy` may implement `refreshAfterUnauthorized(status, headers, failedAuthorization)`; returning `true` sends the request once more.
+
 ## [0.8.0] - 2026-11-17
 
 ### Added
