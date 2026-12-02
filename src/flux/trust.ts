@@ -117,8 +117,14 @@ export function dottedField(path: unknown): string {
   return path.split('.')[0];
 }
 
+/** A field that may be absent or `null`. */
 function optional(value: unknown, check: (v: unknown) => boolean): boolean {
   return value === undefined || value === null || check(value);
+}
+
+/** A field that may be absent, but is never `null` when present. */
+function absentOr(value: unknown, check: (v: unknown) => boolean): boolean {
+  return value === undefined || check(value);
 }
 
 function isRegion(value: unknown): boolean {
@@ -126,7 +132,7 @@ function isRegion(value: unknown): boolean {
     isObject(value) &&
     isInt(value.page) &&
     typeof value.reason === 'string' &&
-    optional(
+    absentOr(
       value.boxes,
       (b) =>
         Array.isArray(b) &&
@@ -139,7 +145,7 @@ function isFlag(value: unknown): boolean {
   return (
     isRegion(value) &&
     optional((value as Record<string, unknown>).scope, (s) => typeof s === 'string') &&
-    optional((value as Record<string, unknown>).lines, (l) => Array.isArray(l) && l.every(isInt))
+    absentOr((value as Record<string, unknown>).lines, (l) => Array.isArray(l) && l.every(isInt))
   );
 }
 
@@ -151,13 +157,13 @@ function parseRecordTrust(value: unknown): RecordTrust {
     isInt(value.version) &&
     typeof value.source === 'string' &&
     optional(value.provenance, (v) => typeof v === 'string') &&
-    optional(value.screened, (v) => typeof v === 'boolean') &&
+    absentOr(value.screened, (v) => typeof v === 'boolean') &&
     optional(value.verdict, (v) => typeof v === 'string') &&
     optional(value.reasons, isStringArray) &&
     optional(value.path_format, (v) => typeof v === 'string') &&
     isStringArray(value.tainted_paths) &&
-    optional(value.writers, isStringMap) &&
-    optional(value.sources, isStringMap);
+    absentOr(value.writers, isStringMap) &&
+    absentOr(value.sources, isStringMap);
   if (!ok) {
     throw new MalformedTrustMetadataError('_sys.trust is malformed');
   }
@@ -186,10 +192,10 @@ function parseFileTrust(value: unknown): FileContentTrust {
     typeof value.source === 'string' &&
     optional(value.upload, (v) => typeof v === 'string') &&
     typeof value.verdict === 'string' &&
-    optional(value.reasons, isStringArray) &&
+    absentOr(value.reasons, isStringArray) &&
     typeof value.processing === 'string' &&
-    optional(value.redacted, (v) => Array.isArray(v) && v.every(isRegion)) &&
-    optional(value.unreliable, (v) => Array.isArray(v) && v.every(isFlag)) &&
+    absentOr(value.redacted, (v) => Array.isArray(v) && v.every(isRegion)) &&
+    absentOr(value.unreliable, (v) => Array.isArray(v) && v.every(isFlag)) &&
     isStringArray(value.tainted_paths);
   if (!ok) {
     throw new MalformedTrustMetadataError('data.trust is malformed');
@@ -234,11 +240,22 @@ export function getRecordTrust(record: unknown): RecordTrust | null {
 }
 
 function isFilesData(data: Record<string, unknown>): boolean {
-  return isObject(data.file) && 'processing' in data.file;
+  // The file block's key is the collection's own (`file` by default), so a files
+  // record is known by the block's shape, or by its `data.trust`.
+  if (isObject(data.trust) && data.trust.source === FILE_TRUST_SOURCE) {
+    return true;
+  }
+  return Object.values(data).some(
+    (value) => isObject(value) && 'uuid' in value && 'processing' in value,
+  );
 }
 
 /**
  * Read the trust object of a files record (`data.trust`).
+ *
+ * A files record is one whose `data` holds a file block (an object with `uuid` and
+ * `processing`, under the collection's own key) or a `data.trust` with source
+ * `end_user_upload`.
  * @returns `null` when the record is not a files record.
  * @throws MalformedTrustMetadataError The record is a files record and its `trust`
  *   is missing or cannot be read.

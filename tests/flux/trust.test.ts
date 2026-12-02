@@ -109,6 +109,9 @@ describe('record trust', () => {
     withTrust({ writers: { body: 'mcp_agent' } }),
     withTrust({ sources: { '/x/y': 's' } }),
     withTrust({ reasons: 'prompt_attack' }),
+    withTrust({ screened: null }),
+    withTrust({ writers: null }),
+    withTrust({ sources: null }),
     { _sys: { trust: null }, data: {} },
     { _sys: { trust: 'trusted' }, data: {} },
     { _sys: { trust: [] }, data: {} },
@@ -153,6 +156,23 @@ describe('file trust', () => {
     expect(getUntrustedFields(FILE_RECORD)).toEqual(['content', 'file']);
   });
 
+  it("reads a file block under the collection's own key", () => {
+    const trust = { ...FILE_TRUST, tainted_paths: ['scan.original_filename', 'content'] };
+    const data = {
+      scan: { uuid: '9b1e5c3a', processing: 'agent_ready' },
+      content: [{ page: 1, text: '# Invoice' }],
+      trust,
+    };
+    expect(getFileTrust({ data })!.tainted_paths).toEqual(trust.tainted_paths);
+    expect(getUntrustedFields({ data })).toEqual(['content', 'scan']);
+    // a file block without its trust object is malformed, not trusted
+    expect(() => getFileTrust({ data: { scan: data.scan, content: [] } })).toThrow(
+      MalformedTrustMetadataError,
+    );
+    // data.trust from the upload pipeline marks a files record on its own
+    expect(getFileTrust({ data: { trust } })!.verdict).toBe('clean');
+  });
+
   it('is null outside a files record', () => {
     expect(getFileTrust(RECORD)).toBeNull();
     expect(getFileTrust({ data: { trust: { anything: 1 } } })).toBeNull();
@@ -165,6 +185,17 @@ describe('file trust', () => {
     { ...FILE_RECORD.data, trust: { ...FILE_TRUST, tainted_paths: ['file..name'] } },
     { ...FILE_RECORD.data, trust: { ...FILE_TRUST, verdict: null } },
     { ...FILE_RECORD.data, trust: { ...FILE_TRUST, redacted: [{ page: '1', reason: 'x' }] } },
+    { ...FILE_RECORD.data, trust: { ...FILE_TRUST, reasons: null } },
+    { ...FILE_RECORD.data, trust: { ...FILE_TRUST, redacted: null } },
+    { ...FILE_RECORD.data, trust: { ...FILE_TRUST, unreliable: null } },
+    {
+      ...FILE_RECORD.data,
+      trust: { ...FILE_TRUST, redacted: [{ page: 1, reason: 'x', boxes: null }] },
+    },
+    {
+      ...FILE_RECORD.data,
+      trust: { ...FILE_TRUST, unreliable: [{ page: 1, reason: 'x', lines: null }] },
+    },
   ])('malformed or missing file trust throws (%#)', (data) => {
     expect(() => getFileTrust({ data })).toThrow(MalformedTrustMetadataError);
   });
