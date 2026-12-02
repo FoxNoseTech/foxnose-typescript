@@ -156,6 +156,29 @@ describe('file trust', () => {
     expect(getUntrustedFields(FILE_RECORD)).toEqual(['content', 'file']);
   });
 
+  it('reads absent lists as empty', () => {
+    const data = {
+      ...FILE_RECORD.data,
+      trust: {
+        ...FILE_TRUST,
+        redacted: [{ page: 1, reason: 'low_legibility' }],
+        unreliable: [{ page: 2, reason: 'low_confidence', scope: 'line' }],
+      },
+    };
+    const trust = getFileTrust({ ...FILE_RECORD, data })!;
+    expect(trust.redacted).toEqual([{ page: 1, reason: 'low_legibility', boxes: [] }]);
+    expect(trust.unreliable).toEqual([
+      { page: 2, reason: 'low_confidence', scope: 'line', boxes: [], lines: [] },
+    ]);
+    const bare: Record<string, unknown> = { ...FILE_TRUST };
+    delete bare.reasons;
+    delete bare.redacted;
+    delete bare.unreliable;
+    expect(
+      getFileTrust({ ...FILE_RECORD, data: { ...FILE_RECORD.data, trust: bare } }),
+    ).toMatchObject({ reasons: [], redacted: [], unreliable: [] });
+  });
+
   it("reads a file block under the collection's own key", () => {
     const trust = { ...FILE_TRUST, tainted_paths: ['scan.original_filename', 'content'] };
     const data = {

@@ -490,7 +490,7 @@ A rejected request body is a `400` `FoxnoseAPIError`: `errorCode` is the code (`
 
 ## Tenant Tokens
 
-Your backend signs a short-lived token per end user; it reads only that user's records and the shared collections its signing key allows. Make the key pair on your side and register the public key, so the private key never leaves your backend:
+Your backend signs a short-lived token per end user; it reaches only that user's records and the shared collections its signing key allows. Make the key pair on your side and register the public key, so the private key never leaves your backend:
 
 ```typescript
 import { ManagementClient, generateTenantSigningKey } from '@foxnose/sdk';

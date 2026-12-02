@@ -521,6 +521,41 @@ describe('TenantTokenAuth', () => {
   });
 });
 
+describe('a minted token with a null narrowing claim', () => {
+  const cases: Array<[Record<string, unknown>, RegExp]> = [
+    [{ apis: { support: null } }, /apis/],
+    [{ apis: null }, /apis/],
+    [{ col: null }, /col/],
+    [{ shr: null }, /shr/],
+  ];
+
+  function forge(claim: Record<string, unknown>): string {
+    const good = signTenantToken(PRIVATE, BASE);
+    const [header, , signature] = good.slice(4).split('.');
+    const claims = Buffer.from(JSON.stringify({ ...decode(good).claims, ...claim })).toString(
+      'base64url',
+    );
+    return `fxt_${header}.${claims}.${signature}`;
+  }
+
+  it.each(cases)('%j is refused by TenantTokenAuth and not sent', async (claim, message) => {
+    const seen = stubFetch([200]);
+    const a = new TenantTokenAuth(() => forge(claim), { clock: () => NOW * 1000 });
+    await expect(flux(a).listResources('t')).rejects.toThrow(message);
+    expect(seen).toHaveLength(0);
+  });
+
+  it.each(cases)('%j is refused by tenantTokenFetch and not sent', async (claim, message) => {
+    const base = vi.fn(async () => respond(200, {}));
+    const wrapped = tenantTokenFetch(() => forge(claim), {
+      fetch: base as unknown as typeof fetch,
+      clock: () => NOW * 1000,
+    });
+    await expect(wrapped('https://x/mcp')).rejects.toThrow(message);
+    expect(base).not.toHaveBeenCalled();
+  });
+});
+
 // ---------------------------------------------------------------------------
 // tenantTokenFetch
 // ---------------------------------------------------------------------------

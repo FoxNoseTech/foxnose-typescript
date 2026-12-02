@@ -200,11 +200,16 @@ function parseFileTrust(value: unknown): FileContentTrust {
   if (!ok) {
     throw new MalformedTrustMetadataError('data.trust is malformed');
   }
+  // Absent lists read as empty, so the result matches its type.
+  const region = (r: Record<string, unknown>) => ({ ...r, boxes: r.boxes ?? [] });
   const trust = {
     ...value,
     reasons: value.reasons ?? [],
-    redacted: value.redacted ?? [],
-    unreliable: value.unreliable ?? [],
+    redacted: ((value.redacted ?? []) as Record<string, unknown>[]).map(region),
+    unreliable: ((value.unreliable ?? []) as Record<string, unknown>[]).map((f) => ({
+      ...region(f),
+      lines: f.lines ?? [],
+    })),
   } as FileContentTrust;
   for (const path of trust.tainted_paths) {
     dottedField(path);

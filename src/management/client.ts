@@ -174,8 +174,12 @@ function isInteger(value: unknown): boolean {
   return typeof value === 'number' && Number.isSafeInteger(value);
 }
 
-/** A cutoff time: `'now'` only where allowed, an ISO 8601 string, or a `Date`. */
-function cutoff(value: Date | string, name: string): string {
+// An ISO 8601 timestamp with a UTC offset (`Z` or `+hh:mm`), extended or basic form.
+const TIMESTAMP_WITH_OFFSET =
+  /^\d{4}-?\d{2}-?\d{2}T\d{2}(?::?\d{2}(?::?\d{2}(?:[.,]\d+)?)?)?(?:Z|[+-]\d{2}(?::?\d{2})?)$/i;
+
+/** A cutoff time: a `Date`, an ISO 8601 string with a UTC offset, or `'now'` where allowed. */
+function cutoff(value: Date | string, name: string, allowNow: boolean): string {
   if (value instanceof Date) {
     if (Number.isNaN(value.getTime())) {
       throw new Error(`${name} is an invalid Date`);
@@ -184,6 +188,13 @@ function cutoff(value: Date | string, name: string): string {
   }
   if (typeof value !== 'string') {
     throw new TypeError(`${name} must be a Date or a string`);
+  }
+  if (allowNow && value === 'now') {
+    return value;
+  }
+  if (!TIMESTAMP_WITH_OFFSET.test(value)) {
+    const expected = allowNow ? '"now" or ' : '';
+    throw new Error(`${name} must be ${expected}an ISO 8601 timestamp with a UTC offset`);
   }
   return value;
 }
@@ -236,7 +247,7 @@ function signingKeyPatchBody(changes: TenantSigningKeyUpdateRequest): Record<str
     body.limits = changes.limits;
   }
   if (changes.not_before !== undefined) {
-    body.not_before = cutoff(changes.not_before, 'not_before');
+    body.not_before = cutoff(changes.not_before, 'not_before', true);
   }
   if (Object.keys(body).length === 0) {
     throw new Error('Pass at least one of description, limits and not_before');
@@ -263,7 +274,7 @@ function revocationBody(entry: {
     if (typeof entry.before === 'string' && entry.before.trim().toLowerCase() === 'now') {
       throw new Error('before must be a time; leave it out for 60 seconds from now');
     }
-    body.before = cutoff(entry.before, 'before');
+    body.before = cutoff(entry.before, 'before', false);
   }
   return body;
 }

@@ -424,6 +424,20 @@ describe('client-side refusals', () => {
       (c) => c.updateTenantSigningKey(KID, { not_before: new Date('nope') }),
       /invalid Date/,
     ],
+    ...['', 'tomorrow', 'NOW', '2026-12-01T10:00:00', '2026-12-01'].map(
+      (value): [string, (c: ManagementClient) => Promise<unknown>, RegExp] => [
+        `not_before ${JSON.stringify(value)}`,
+        (c: ManagementClient) => c.updateTenantSigningKey(KID, { not_before: value }),
+        /"now" or an ISO 8601 timestamp with a UTC offset/,
+      ],
+    ),
+    ...['', 'yesterday', '2026-12-01T10:00:00', '2026-12-01'].map(
+      (value): [string, (c: ManagementClient) => Promise<unknown>, RegExp] => [
+        `before ${JSON.stringify(value)}`,
+        (c: ManagementClient) => c.addTenantTokenRevocation(KID, { sub: 'u', before: value }),
+        /an ISO 8601 timestamp with a UTC offset/,
+      ],
+    ),
     ['no revocation target', (c) => c.addTenantTokenRevocation(KID, {}), /exactly one/],
     [
       'both revocation targets',
@@ -523,24 +537,39 @@ describe('guardrails summaries', () => {
     })!;
     expect(summary.tainted_paths).toEqual(['/body']);
     expect(summary.verdict).toBe('clean');
+    const bare = getRevisionGuardrailsSummary({ guardrails: { state: null } })!;
+    expect([bare.state, bare.review_state, bare.verdict, bare.reason]).toEqual([
+      null,
+      null,
+      null,
+      null,
+    ]);
   });
 
   it.each([
     { untrusted: 'yes' },
     { untrusted_fields: [{ field_label: 'x' }] },
     { tainted_paths: [1] },
+    { state: 1 },
+    { review_state: true },
+    { verdict: ['clean'] },
+    { reason: {} },
   ])('refuses a malformed summary %j', (guardrails) => {
     expect(() => getRevisionGuardrailsSummary({ guardrails })).toThrow(TypeError);
   });
 });
 
 describe('getResourceGuardrailsSummary', () => {
-  it.each([{ untrusted: 'yes' }, { held: 1 }, { untrusted_fields: [{ field_label: 'x' }] }, 'x'])(
-    'refuses %j',
-    (guardrails) => {
-      expect(() =>
-        getResourceGuardrailsSummary({ guardrails: guardrails as Record<string, unknown> }),
-      ).toThrow(TypeError);
-    },
-  );
+  it.each([
+    { untrusted: 'yes' },
+    { held: 1 },
+    { verdict: 0 },
+    { verdict: false },
+    { untrusted_fields: [{ field_label: 'x' }] },
+    'x',
+  ])('refuses %j', (guardrails) => {
+    expect(() =>
+      getResourceGuardrailsSummary({ guardrails: guardrails as Record<string, unknown> }),
+    ).toThrow(TypeError);
+  });
 });

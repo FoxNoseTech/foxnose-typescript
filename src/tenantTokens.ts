@@ -2,9 +2,10 @@
  * Tenant tokens: sign `fxt_` tokens for one end user and keep them fresh.
  *
  * Your backend holds the private key of a tenant signing key and signs one token per
- * end user and session. FoxNose stores only the public key. A token reads only the
- * records under the owner records it names (its anchors) and the shared collections
- * its signing key allows.
+ * end user and session. FoxNose stores only the public key. A token reaches only the
+ * records under the owner records it names (its anchors) and the shared collections its
+ * signing key allows, and reads, creates, updates and uploads there as far as the
+ * signing key's actions allow.
  *
  * @module
  */
@@ -352,8 +353,10 @@ function decodeSegment(segment: string): unknown {
   }
 }
 
+/** A narrowing claim's values, sorted and unique; `null` when the claim is absent. */
 function sortedStrings(value: unknown, name: string): string[] | null {
-  if (value === undefined || value === null) {
+  // A claim that is present must be a list of strings: an explicit `null` is refused.
+  if (value === undefined) {
     return null;
   }
   if (!Array.isArray(value) || !value.every((v) => typeof v === 'string')) {
@@ -406,7 +409,7 @@ function inspectMinted(token: unknown): MintedToken {
     throw notAToken('anc is not a list of {c, r} strings');
   }
   let apis: Record<string, string[] | null> | null = null;
-  if (claims.apis !== undefined && claims.apis !== null) {
+  if (claims.apis !== undefined) {
     if (!isObject(claims.apis)) {
       throw notAToken('apis is not an object');
     }

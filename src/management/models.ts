@@ -1527,10 +1527,13 @@ export interface TenantTokenRevocation {
   [key: string]: unknown;
 }
 
-/** Requests per minute for tenant tokens. `null` means the default. */
+/** Rate limits for tenant tokens. `null` means the default. */
 export interface TenantLimitValues {
+  /** Requests per minute for one end user (`sub`). */
   rpm_per_subject: number | null;
+  /** Requests per minute for one owner record, across every token that names it. */
   rpm_per_anchor: number | null;
+  /** Upload starts per hour for one end user (`sub`). */
   uploads_per_subject_per_hour: number | null;
 }
 
@@ -1597,6 +1600,16 @@ function untrustedFields(value: unknown): GuardrailsUntrustedField[] {
   return value as GuardrailsUntrustedField[];
 }
 
+function str(value: unknown, name: string): string | null {
+  if (value === undefined || value === null) {
+    return null;
+  }
+  if (typeof value !== 'string') {
+    throw new TypeError(`guardrails.${name} is not a string`);
+  }
+  return value;
+}
+
 function bool(value: unknown, name: string): boolean {
   if (value === undefined || value === null) {
     return false;
@@ -1626,7 +1639,7 @@ export function getResourceGuardrailsSummary(
     ...g,
     untrusted: bool(g.untrusted, 'untrusted'),
     needs_review: bool(g.needs_review, 'needs_review'),
-    verdict: typeof g.verdict === 'string' ? g.verdict : null,
+    verdict: str(g.verdict, 'verdict'),
     held: bool(g.held, 'held'),
     untrusted_fields: untrustedFields(g.untrusted_fields),
   };
@@ -1646,7 +1659,6 @@ export function getRevisionGuardrailsSummary(
   if (!isPlainObject(g)) {
     throw new TypeError('guardrails is not an object');
   }
-  const str = (v: unknown) => (typeof v === 'string' ? v : null);
   const list = (v: unknown, name: string): string[] => {
     if (v === undefined || v === null) return [];
     if (!Array.isArray(v) || !v.every((x) => typeof x === 'string')) {
@@ -1659,10 +1671,10 @@ export function getRevisionGuardrailsSummary(
     untrusted: bool(g.untrusted, 'untrusted'),
     needs_review: bool(g.needs_review, 'needs_review'),
     tainted_paths: list(g.tainted_paths, 'tainted_paths'),
-    state: str(g.state),
-    review_state: str(g.review_state),
-    verdict: str(g.verdict),
-    reason: str(g.reason),
+    state: str(g.state, 'state'),
+    review_state: str(g.review_state, 'review_state'),
+    verdict: str(g.verdict, 'verdict'),
+    reason: str(g.reason, 'reason'),
     reasons: list(g.reasons, 'reasons'),
     held: bool(g.held, 'held'),
     untrusted_fields: untrustedFields(g.untrusted_fields),
