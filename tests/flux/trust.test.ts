@@ -14,6 +14,7 @@ import {
   getFileTrust,
   getRecordTrust,
   getUntrustedFields,
+  isRecognizedFileTrust,
   isRecognizedRecordTrust,
   pointerField,
 } from '../../src/flux/trust.js';
@@ -56,13 +57,29 @@ const FILE_TRUST = {
 const FILE_RECORD = {
   _sys: { key: 'inv-1' },
   data: {
-    file: { uuid: '9b1e5c3a', kind: 'document', processing: 'agent_ready' },
+    file: {
+      uuid: '9b1e5c3a',
+      kind: 'document',
+      processing: 'agent_ready',
+      tainted_paths: ['file.original_filename', 'content'],
+    },
     content: [{ page: 1, text: '# Invoice' }],
     content_flags: {},
     trust: FILE_TRUST,
     label: 'mine',
   },
 };
+
+function without(object: Record<string, unknown>, key: string): Record<string, unknown> {
+  return Object.fromEntries(Object.entries(object).filter(([k]) => k !== key));
+}
+
+function withFileTrust(changes: Record<string, unknown>) {
+  return { ...FILE_RECORD.data, trust: { ...FILE_TRUST, ...changes } };
+}
+
+const REGION = FILE_TRUST.redacted[0];
+const FLAG = FILE_TRUST.unreliable[0];
 
 function withTrust(changes: Record<string, unknown>) {
   return { ...RECORD, _sys: { ...RECORD._sys, trust: { ...TRUST, ...changes } } };
@@ -83,16 +100,20 @@ describe('record trust', () => {
     expect(getUntrustedFields({ _sys: { key: 'k' }, data: { x: 1 } })).toEqual([]);
   });
 
-  it('defaults screened, writers and sources', () => {
-    const rest: Record<string, unknown> = { ...TRUST };
-    for (const name of ['verdict', 'reasons', 'writers', 'sources', 'screened']) {
-      delete rest[name];
-    }
+  it('reads an object without verdict and reasons (provenance mode)', () => {
+    const rest = without(without(TRUST, 'verdict'), 'reasons');
     const trust = getRecordTrust({ _sys: { trust: rest }, data: {} })!;
-    expect(trust.screened).toBe(false);
-    expect(trust.writers).toEqual({});
     expect(trust.verdict).toBeUndefined();
+    expect(isRecognizedRecordTrust(trust)).toBe(true);
   });
+
+  it.each(['version', 'source', 'provenance', 'screened', 'tainted_paths', 'writers', 'sources'])(
+    'a record trust object without %s throws',
+    (key) => {
+      const record = { ...RECORD, _sys: { ...RECORD._sys, trust: without(TRUST, key) } };
+      expect(() => getRecordTrust(record)).toThrow(MalformedTrustMetadataError);
+    },
+  );
 
   it.each([
     withTrust({ version: '1' }),
@@ -110,6 +131,7 @@ describe('record trust', () => {
     withTrust({ sources: { '/x/y': 's' } }),
     withTrust({ reasons: 'prompt_attack' }),
     withTrust({ screened: null }),
+    withTrust({ provenance: null }),
     withTrust({ writers: null }),
     withTrust({ sources: null }),
     { _sys: { trust: null }, data: {} },
@@ -156,33 +178,46 @@ describe('file trust', () => {
     expect(getUntrustedFields(FILE_RECORD)).toEqual(['content', 'file']);
   });
 
-  it('reads absent lists as empty', () => {
-    const data = {
+  it.each([
+    // every field Flux sends is required
+    ...Object.keys(FILE_TRUST).map((key) => ({
       ...FILE_RECORD.data,
-      trust: {
-        ...FILE_TRUST,
-        redacted: [{ page: 1, reason: 'low_legibility' }],
-        unreliable: [{ page: 2, reason: 'low_confidence', scope: 'line' }],
-      },
-    };
-    const trust = getFileTrust({ ...FILE_RECORD, data })!;
-    expect(trust.redacted).toEqual([{ page: 1, reason: 'low_legibility', boxes: [] }]);
-    expect(trust.unreliable).toEqual([
-      { page: 2, reason: 'low_confidence', scope: 'line', boxes: [], lines: [] },
-    ]);
-    const bare: Record<string, unknown> = { ...FILE_TRUST };
-    delete bare.reasons;
-    delete bare.redacted;
-    delete bare.unreliable;
-    expect(
-      getFileTrust({ ...FILE_RECORD, data: { ...FILE_RECORD.data, trust: bare } }),
-    ).toMatchObject({ reasons: [], redacted: [], unreliable: [] });
+      trust: without(FILE_TRUST, key),
+    })),
+    ...Object.keys(REGION).map((key) => withFileTrust({ redacted: [without(REGION, key)] })),
+    ...Object.keys(FLAG).map((key) => withFileTrust({ unreliable: [without(FLAG, key)] })),
+    withFileTrust({ upload: null }),
+    withFileTrust({ upload: 123 }),
+    withFileTrust({ unreliable: [{ ...FLAG, scope: {} }] }),
+    withFileTrust({ unreliable: [{ ...FLAG, lines: ['3'] }] }),
+    withFileTrust({ unreliable: [{ ...FLAG, lines: [1.5] }] }),
+    withFileTrust({ redacted: [{ ...REGION, boxes: [['0.2']] }] }),
+    withFileTrust({ redacted: [{ ...REGION, boxes: [[true]] }] }),
+    withFileTrust({ redacted: [{ ...REGION, boxes: [[Infinity]] }] }),
+    withFileTrust({ redacted: [{ ...REGION, boxes: [[NaN]] }] }),
+    withFileTrust({ redacted: [{ ...REGION, boxes: [{ secret: 1 }] }] }),
+  ])('a missing or malformed file trust field throws (%#)', (data) => {
+    expect(() => getFileTrust({ data })).toThrow(MalformedTrustMetadataError);
+  });
+
+  it('reads a null scope and integer box coordinates', () => {
+    const data = withFileTrust({
+      unreliable: [{ ...FLAG, scope: null }],
+      redacted: [{ ...REGION, boxes: [[0, 0.5, 1, 1]] }],
+    });
+    const trust = getFileTrust({ data })!;
+    expect(trust.unreliable[0].scope).toBeNull();
+    expect(trust.redacted[0].boxes).toEqual([[0, 0.5, 1, 1]]);
   });
 
   it("reads a file block under the collection's own key", () => {
     const trust = { ...FILE_TRUST, tainted_paths: ['scan.original_filename', 'content'] };
     const data = {
-      scan: { uuid: '9b1e5c3a', processing: 'agent_ready' },
+      scan: {
+        uuid: '9b1e5c3a',
+        processing: 'agent_ready',
+        tainted_paths: ['scan.original_filename', 'content'],
+      },
       content: [{ page: 1, text: '# Invoice' }],
       trust,
     };
@@ -199,6 +234,36 @@ describe('file trust', () => {
   it('is null outside a files record', () => {
     expect(getFileTrust(RECORD)).toBeNull();
     expect(getFileTrust({ data: { trust: { anything: 1 } } })).toBeNull();
+    // a customer component with uuid and processing is not a file block
+    for (const key of ['asset', 'file']) {
+      const ordinary = { data: { [key]: { uuid: 'c-1', processing: 'done' }, body: 'x' } };
+      expect(getFileTrust(ordinary)).toBeNull();
+      expect(getUntrustedFields(ordinary)).toEqual([]);
+    }
+  });
+
+  it('reads a file trust object with an unknown source instead of skipping it', () => {
+    // trust-only projection: no file block, a source this SDK does not know
+    const data = { trust: { ...FILE_TRUST, source: 'future_source' }, body: 'x' };
+    const trust = getFileTrust({ data })!;
+    expect(isRecognizedFileTrust(trust)).toBe(false);
+    expect(getUntrustedFields({ data })).toEqual(['body', 'trust']);
+    for (const source of [null, 5, ['end_user_upload']]) {
+      expect(() => getFileTrust({ data: { trust: { ...FILE_TRUST, source } } })).toThrow(
+        MalformedTrustMetadataError,
+      );
+    }
+  });
+
+  it('unrecognized trust lists only the real data fields', () => {
+    // paths an unrecognized object lists are not read
+    expect(getUntrustedFields(withTrust({ version: 2, tainted_paths: ['/ghost'] }))).toEqual([
+      'a/b',
+      'body',
+      'subject',
+    ]);
+    const data = withFileTrust({ version: 2, tainted_paths: ['ghost'] });
+    expect(getUntrustedFields({ data })).toEqual(Object.keys(FILE_RECORD.data).sort());
   });
 
   it.each([

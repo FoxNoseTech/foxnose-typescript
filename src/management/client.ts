@@ -175,8 +175,38 @@ function isInteger(value: unknown): boolean {
 }
 
 // An ISO 8601 timestamp with a UTC offset (`Z` or `+hh:mm`), extended or basic form.
+// An ISO 8601 calendar date and time with a UTC offset, extended or basic form.
 const TIMESTAMP_WITH_OFFSET =
-  /^\d{4}-?\d{2}-?\d{2}T\d{2}(?::?\d{2}(?::?\d{2}(?:[.,]\d+)?)?)?(?:Z|[+-]\d{2}(?::?\d{2})?)$/i;
+  /^(\d{4})(-?)(\d{2})\2(\d{2})[Tt ](\d{2})(?:(:?)(\d{2})(?:\6(\d{2})(?:[.,](\d+))?)?)?(?:[Zz]|[+-](\d{2})(?::?(\d{2}))?)$/;
+const DAYS_IN_MONTH = [31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
+
+/**
+ * An ISO 8601 date and time with a UTC offset that core's parser reads: a calendar
+ * date (`YYYY-MM-DD` or `YYYYMMDD`), `T`, `t` or a space, a time, and `Z`,
+ * `+HH[[:]MM]` or `-HH[[:]MM]`. The date, the time and the offset must exist: no
+ * month 13, no 30 February, no hour 25, no offset +24:00. `24:00` is accepted as
+ * the end of the day, as core accepts it.
+ */
+function isTimestampWithOffset(value: string): boolean {
+  const match = TIMESTAMP_WITH_OFFSET.exec(value);
+  if (match === null) return false;
+  const n = (i: number) => Number(match[i] ?? 0);
+  const [year, month, day, hour, minute, second] = [1, 3, 4, 5, 7, 8].map(n);
+  const fraction = match[9] ?? '';
+  const leap = year % 4 === 0 && (year % 100 !== 0 || year % 400 === 0);
+  if (year < 1 || month < 1 || month > 12) return false;
+  const days = month === 2 && leap ? 29 : DAYS_IN_MONTH[month - 1];
+  if (day < 1 || day > days) return false;
+  if (hour === 24) {
+    // midnight at the end of the day, which does not exist after 9999-12-31
+    const lastDay = year === 9999 && month === 12 && day === 31;
+    if (minute || second || /[1-9]/.test(fraction) || lastDay) return false;
+  } else if (hour > 23 || minute > 59 || second > 59) {
+    return false;
+  }
+  if (match[10] !== undefined && (n(10) > 23 || n(11) > 59)) return false;
+  return true;
+}
 
 /** A cutoff time: a `Date`, an ISO 8601 string with a UTC offset, or `'now'` where allowed. */
 function cutoff(value: Date | string, name: string, allowNow: boolean): string {
@@ -192,7 +222,7 @@ function cutoff(value: Date | string, name: string, allowNow: boolean): string {
   if (allowNow && value === 'now') {
     return value;
   }
-  if (!TIMESTAMP_WITH_OFFSET.test(value)) {
+  if (!isTimestampWithOffset(value)) {
     const expected = allowNow ? '"now" or ' : '';
     throw new Error(`${name} must be ${expected}an ISO 8601 timestamp with a UTC offset`);
   }

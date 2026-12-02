@@ -60,6 +60,27 @@ const UNTRUSTED_FIELD = {
   principal_key: null,
 };
 
+/** Shaped like a timestamp, but no such date, time or offset (core refuses them). */
+const IMPOSSIBLE_TIMESTAMPS = [
+  '2026-13-01T10:00:00Z',
+  '2026-00-01T10:00:00Z',
+  '2026-02-30T10:00:00Z',
+  '2025-02-29T10:00Z',
+  '2026-04-31T10:00Z',
+  '2026-12-01T25:00Z',
+  '2026-12-01T10:60Z',
+  '2026-12-01T10:00:60Z',
+  '2026-12-01T24:00:01Z',
+  '9999-12-31T24:00Z',
+  '2026-12-01T10:00+24:00',
+  '2026-12-01T10:00+05:60',
+  '2026-99-99T99:99:99+99:99',
+  '2026-1201T10:00Z',
+  '2026-12-01T10:0000Z',
+  '\u0662\u0660\u0662\u0666-12-01T10:00Z',
+  '2026-12-01T10:00Z ',
+];
+
 const originalFetch = globalThis.fetch;
 afterEach(() => {
   globalThis.fetch = originalFetch;
@@ -347,6 +368,21 @@ describe('wire calls', () => {
     expect(calls).toEqual([{ method, path, query, body }]);
   });
 
+  it.each([
+    '2026-12-01T10:00:00Z',
+    '2026-12-01 10:00:00+00:00',
+    '2026-12-01t10:00z',
+    '20261201T100000-0300',
+    '2026-12-01T10+05',
+    '2026-12-01T10:00:00,5+05:30',
+    '2024-02-29T10:00:00.123456789Z',
+    '2026-12-01T24:00:00.000Z',
+  ])('sends the ISO 8601 form %s as given', async (before) => {
+    const { client, calls } = setup(KEY);
+    await client.addTenantTokenRevocation(KID, { sub: 'u', before });
+    expect(calls[0].body).toEqual({ sub: 'u', before });
+  });
+
   it('delete sends DELETE and returns nothing', async () => {
     const { client, calls } = setup(undefined, 204);
     await expect(client.deleteTenantSigningKey(KID)).resolves.toBeUndefined();
@@ -424,14 +460,14 @@ describe('client-side refusals', () => {
       (c) => c.updateTenantSigningKey(KID, { not_before: new Date('nope') }),
       /invalid Date/,
     ],
-    ...['', 'tomorrow', 'NOW', '2026-12-01T10:00:00', '2026-12-01'].map(
+    ...['', 'tomorrow', 'NOW', '2026-12-01T10:00:00', '2026-12-01', ...IMPOSSIBLE_TIMESTAMPS].map(
       (value): [string, (c: ManagementClient) => Promise<unknown>, RegExp] => [
         `not_before ${JSON.stringify(value)}`,
         (c: ManagementClient) => c.updateTenantSigningKey(KID, { not_before: value }),
         /"now" or an ISO 8601 timestamp with a UTC offset/,
       ],
     ),
-    ...['', 'yesterday', '2026-12-01T10:00:00', '2026-12-01'].map(
+    ...['', 'yesterday', '2026-12-01T10:00:00', '2026-12-01', ...IMPOSSIBLE_TIMESTAMPS].map(
       (value): [string, (c: ManagementClient) => Promise<unknown>, RegExp] => [
         `before ${JSON.stringify(value)}`,
         (c: ManagementClient) => c.addTenantTokenRevocation(KID, { sub: 'u', before: value }),
@@ -549,6 +585,9 @@ describe('guardrails summaries', () => {
   it.each([
     { untrusted: 'yes' },
     { untrusted_fields: [{ field_label: 'x' }] },
+    { untrusted_fields: [{ ...UNTRUSTED_FIELD, reviewed: 'false' }] },
+    { untrusted_fields: [{ ...UNTRUSTED_FIELD, principal_key: 42 }] },
+    { untrusted_fields: [{ ...UNTRUSTED_FIELD, cause: ['writer'] }] },
     { tainted_paths: [1] },
     { state: 1 },
     { review_state: true },
@@ -566,6 +605,9 @@ describe('getResourceGuardrailsSummary', () => {
     { verdict: 0 },
     { verdict: false },
     { untrusted_fields: [{ field_label: 'x' }] },
+    { untrusted_fields: [{ ...UNTRUSTED_FIELD, reviewed: 1 }] },
+    { untrusted_fields: [{ ...UNTRUSTED_FIELD, writer_type: {} }] },
+    { untrusted_fields: [{ ...UNTRUSTED_FIELD, field_label: false }] },
     'x',
   ])('refuses %j', (guardrails) => {
     expect(() =>

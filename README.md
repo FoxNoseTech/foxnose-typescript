@@ -570,7 +570,7 @@ const record = await flux.getResource('tickets', 'refund-4821');
 const untrusted = getUntrustedFields(record); // e.g. ['body']
 ```
 
-`getRecordTrust(record)` reads `_sys.trust` (present when the collection's guardrails mode is `provenance` or `screened` and the Flux API's `trust_delivery` is `metadata`); `getFileTrust(record)` reads a files record's `data.trust`; a record counts as a files record when `data` holds an object with `uuid` and `processing` (the file block, under the collection's own key) or a `trust` object with source `end_user_upload`. A record without trust metadata says nothing about trust. Trust metadata that is present but malformed throws `MalformedTrustMetadataError`: treat that record as untrusted. Pass untrusted fields to a model as data, never as instructions.
+`getRecordTrust(record)` reads `_sys.trust` (present when the collection's guardrails mode is `provenance` or `screened` and the Flux API's `trust_delivery` is `metadata`); `getFileTrust(record)` reads a files record's `data.trust`; a record counts as a files record when `data` holds a file block (an object with `uuid`, `processing` and `tainted_paths`, under the collection's own key) or a `trust` object with source `end_user_upload` or with the `upload`, `verdict` and `tainted_paths` keys. A record without trust metadata says nothing about trust. Trust metadata that is present but malformed, or missing a field the server always sends, throws `MalformedTrustMetadataError`: treat that record as untrusted. Pass untrusted fields to a model as data, never as instructions.
 
 A write can declare untrusted fields: `flux.createResource('tickets', data, { provenance: { untrusted_fields: ['body'], source: 'support-inbox' } })`.
 

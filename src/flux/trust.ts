@@ -30,7 +30,7 @@ export class MalformedTrustMetadataError extends Error {
 export interface RecordTrust {
   version: number;
   source: string;
-  provenance?: string | null;
+  provenance: string;
   screened: boolean;
   /** Set on a revision that was screened: `clean` or `suspicious`. */
   verdict?: string | null;
@@ -53,15 +53,18 @@ export interface FileRegion {
 
 /** Delivered text that is flagged as unreliable. */
 export interface FileContentFlag extends FileRegion {
-  scope?: string | null;
+  scope: string | null;
   lines: number[];
 }
 
-/** The trust object of a files record (`data.trust`). Everything file-derived is untrusted. */
+/**
+ * The trust object of a files record (`data.trust`). Everything file-derived is
+ * untrusted. Every field is always sent; a missing one makes the object malformed.
+ */
 export interface FileContentTrust {
   version: number;
   source: string;
-  upload?: string | null;
+  upload: string;
   verdict: string;
   reasons: string[];
   processing: string;
@@ -122,9 +125,8 @@ function optional(value: unknown, check: (v: unknown) => boolean): boolean {
   return value === undefined || value === null || check(value);
 }
 
-/** A field that may be absent, but is never `null` when present. */
-function absentOr(value: unknown, check: (v: unknown) => boolean): boolean {
-  return value === undefined || check(value);
+function isBox(value: unknown): boolean {
+  return Array.isArray(value) && value.every((n) => typeof n === 'number' && Number.isFinite(n));
 }
 
 function isRegion(value: unknown): boolean {
@@ -132,20 +134,18 @@ function isRegion(value: unknown): boolean {
     isObject(value) &&
     isInt(value.page) &&
     typeof value.reason === 'string' &&
-    absentOr(
-      value.boxes,
-      (b) =>
-        Array.isArray(b) &&
-        b.every((box) => Array.isArray(box) && box.every((n) => typeof n === 'number')),
-    )
+    Array.isArray(value.boxes) &&
+    value.boxes.every(isBox)
   );
 }
 
 function isFlag(value: unknown): boolean {
+  if (!isRegion(value)) return false;
+  const flag = value as Record<string, unknown>;
   return (
-    isRegion(value) &&
-    optional((value as Record<string, unknown>).scope, (s) => typeof s === 'string') &&
-    absentOr((value as Record<string, unknown>).lines, (l) => Array.isArray(l) && l.every(isInt))
+    (flag.scope === null || typeof flag.scope === 'string') &&
+    Array.isArray(flag.lines) &&
+    flag.lines.every(isInt)
   );
 }
 
@@ -156,23 +156,18 @@ function parseRecordTrust(value: unknown): RecordTrust {
   const ok =
     isInt(value.version) &&
     typeof value.source === 'string' &&
-    optional(value.provenance, (v) => typeof v === 'string') &&
-    absentOr(value.screened, (v) => typeof v === 'boolean') &&
+    typeof value.provenance === 'string' &&
+    typeof value.screened === 'boolean' &&
     optional(value.verdict, (v) => typeof v === 'string') &&
     optional(value.reasons, isStringArray) &&
     optional(value.path_format, (v) => typeof v === 'string') &&
     isStringArray(value.tainted_paths) &&
-    absentOr(value.writers, isStringMap) &&
-    absentOr(value.sources, isStringMap);
+    isStringMap(value.writers) &&
+    isStringMap(value.sources);
   if (!ok) {
     throw new MalformedTrustMetadataError('_sys.trust is malformed');
   }
-  const trust = {
-    ...value,
-    screened: value.screened ?? false,
-    writers: value.writers ?? {},
-    sources: value.sources ?? {},
-  } as RecordTrust;
+  const trust = { ...value } as RecordTrust;
   for (const path of [
     ...trust.tainted_paths,
     ...Object.keys(trust.writers),
@@ -190,27 +185,19 @@ function parseFileTrust(value: unknown): FileContentTrust {
   const ok =
     isInt(value.version) &&
     typeof value.source === 'string' &&
-    optional(value.upload, (v) => typeof v === 'string') &&
+    typeof value.upload === 'string' &&
     typeof value.verdict === 'string' &&
-    absentOr(value.reasons, isStringArray) &&
+    isStringArray(value.reasons) &&
     typeof value.processing === 'string' &&
-    absentOr(value.redacted, (v) => Array.isArray(v) && v.every(isRegion)) &&
-    absentOr(value.unreliable, (v) => Array.isArray(v) && v.every(isFlag)) &&
+    Array.isArray(value.redacted) &&
+    value.redacted.every(isRegion) &&
+    Array.isArray(value.unreliable) &&
+    value.unreliable.every(isFlag) &&
     isStringArray(value.tainted_paths);
   if (!ok) {
     throw new MalformedTrustMetadataError('data.trust is malformed');
   }
-  // Absent lists read as empty, so the result matches its type.
-  const region = (r: Record<string, unknown>) => ({ ...r, boxes: r.boxes ?? [] });
-  const trust = {
-    ...value,
-    reasons: value.reasons ?? [],
-    redacted: ((value.redacted ?? []) as Record<string, unknown>[]).map(region),
-    unreliable: ((value.unreliable ?? []) as Record<string, unknown>[]).map((f) => ({
-      ...region(f),
-      lines: f.lines ?? [],
-    })),
-  } as FileContentTrust;
+  const trust = { ...value } as FileContentTrust;
   for (const path of trust.tainted_paths) {
     dottedField(path);
   }
@@ -244,23 +231,37 @@ export function getRecordTrust(record: unknown): RecordTrust | null {
   return parseRecordTrust(sys.trust);
 }
 
+const FILE_TRUST_KEYS = ['upload', 'verdict', 'tainted_paths'];
+const FILE_BLOCK_KEYS = ['uuid', 'processing', 'tainted_paths'];
+
+function isFileTrustShaped(trust: unknown): boolean {
+  // A file trust object by its source, or by the keys only a file trust object has,
+  // so an unknown source is read (and not recognized) instead of skipped.
+  return (
+    isObject(trust) &&
+    (trust.source === FILE_TRUST_SOURCE || FILE_TRUST_KEYS.every((key) => key in trust))
+  );
+}
+
 function isFilesData(data: Record<string, unknown>): boolean {
-  // The file block's key is the collection's own (`file` by default), so a files
-  // record is known by the block's shape, or by its `data.trust`.
-  if (isObject(data.trust) && data.trust.source === FILE_TRUST_SOURCE) {
+  // A files record is known by its `data.trust`, or by its file block: under the
+  // collection's own key (`file` by default), with the keys the upload pipeline
+  // writes. A customer component with only some of them is not a file block.
+  if (isFileTrustShaped(data.trust)) {
     return true;
   }
   return Object.values(data).some(
-    (value) => isObject(value) && 'uuid' in value && 'processing' in value,
+    (value) => isObject(value) && FILE_BLOCK_KEYS.every((key) => key in value),
   );
 }
 
 /**
  * Read the trust object of a files record (`data.trust`).
  *
- * A files record is one whose `data` holds a file block (an object with `uuid` and
- * `processing`, under the collection's own key) or a `data.trust` with source
- * `end_user_upload`.
+ * A files record is one whose `data.trust` is a file trust object (source
+ * `end_user_upload`, or the `upload`, `verdict` and `tainted_paths` keys), or whose
+ * `data` holds a file block under the collection's own key (an object with `uuid`,
+ * `processing` and `tainted_paths`).
  * @returns `null` when the record is not a files record.
  * @throws MalformedTrustMetadataError The record is a files record and its `trust`
  *   is missing or cannot be read.
@@ -280,7 +281,8 @@ export function getFileTrust(record: unknown): FileContentTrust | null {
  * The record's top-level `data` fields that hold untrusted values, sorted.
  *
  * The union of what `_sys.trust` and a files record's `data.trust` list. When either
- * is present but not recognized, every `data` field is returned.
+ * is present but not recognized, every `data` field is returned (and none of the
+ * paths it lists, which are not read).
  *
  * @throws MalformedTrustMetadataError Trust metadata is present but cannot be read.
  */
@@ -292,14 +294,14 @@ export function getUntrustedFields(record: unknown): string[] {
   if (recordTrust) {
     const tainted = recordTrust.tainted_paths.map(pointerField);
     if (!isRecognizedRecordTrust(recordTrust)) {
-      return [...new Set([...Object.keys(data), ...tainted])].sort();
+      return Object.keys(data).sort();
     }
     tainted.forEach((f) => fields.add(f));
   }
   if (fileTrust) {
     const tainted = fileTrust.tainted_paths.map(dottedField);
     if (!isRecognizedFileTrust(fileTrust)) {
-      return [...new Set([...Object.keys(data), ...tainted])].sort();
+      return Object.keys(data).sort();
     }
     tainted.forEach((f) => fields.add(f));
   }

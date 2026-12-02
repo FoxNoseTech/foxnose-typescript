@@ -1591,13 +1591,24 @@ function untrustedFields(value: unknown): GuardrailsUntrustedField[] {
   if (value === undefined || value === null) {
     return [];
   }
-  if (
-    !Array.isArray(value) ||
-    !value.every((f) => isPlainObject(f) && typeof f.path === 'string')
-  ) {
+  if (!Array.isArray(value) || !value.every(isUntrustedField)) {
     throw new TypeError('guardrails.untrusted_fields is malformed');
   }
   return value as GuardrailsUntrustedField[];
+}
+
+const UNTRUSTED_FIELD_STRINGS = ['field_label', 'writer_type', 'cause', 'principal_key'];
+
+/** Every documented field has its type; other fields pass through. */
+function isUntrustedField(value: unknown): boolean {
+  if (!isPlainObject(value) || typeof value.path !== 'string') {
+    return false;
+  }
+  const absentOrNull = (v: unknown) => v === undefined || v === null;
+  return (
+    UNTRUSTED_FIELD_STRINGS.every((k) => absentOrNull(value[k]) || typeof value[k] === 'string') &&
+    (absentOrNull(value.reviewed) || typeof value.reviewed === 'boolean')
+  );
 }
 
 function str(value: unknown, name: string): string | null {
