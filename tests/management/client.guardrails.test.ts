@@ -585,30 +585,58 @@ describe('guardrails summaries', () => {
     expect(getResourceGuardrailsSummary({})).toBeNull();
   });
 
+  const RECORD_SUMMARY = {
+    untrusted: true,
+    needs_review: true,
+    verdict: null,
+    held: false,
+    untrusted_fields: [UNTRUSTED_FIELD],
+  };
+  const REVISION_SUMMARY = {
+    untrusted: true,
+    needs_review: false,
+    tainted_paths: ['/body'],
+    state: 'done',
+    review_state: 'none',
+    verdict: 'clean',
+    reason: '',
+    reasons: [],
+    held: false,
+    untrusted_fields: [UNTRUSTED_FIELD],
+  };
+  const without = (o: Record<string, unknown>, key: string) =>
+    Object.fromEntries(Object.entries(o).filter(([k]) => k !== key));
+
   it('reads a revision summary', () => {
-    const summary = getRevisionGuardrailsSummary({
-      guardrails: {
-        untrusted: true,
-        needs_review: false,
-        tainted_paths: ['/body'],
-        state: 'done',
-        review_state: 'none',
-        verdict: 'clean',
-        reason: '',
-        reasons: [],
-        held: false,
-        untrusted_fields: [UNTRUSTED_FIELD],
-      },
-    })!;
+    const summary = getRevisionGuardrailsSummary({ guardrails: REVISION_SUMMARY })!;
     expect(summary.tainted_paths).toEqual(['/body']);
     expect(summary.verdict).toBe('clean');
-    const bare = getRevisionGuardrailsSummary({ guardrails: { state: null } })!;
+    // the nullable strings may be absent
+    const bare = getRevisionGuardrailsSummary({
+      guardrails: ['state', 'review_state', 'verdict', 'reason'].reduce(without, REVISION_SUMMARY),
+    })!;
     expect([bare.state, bare.review_state, bare.verdict, bare.reason]).toEqual([
       null,
       null,
       null,
       null,
     ]);
+  });
+
+  it.each([
+    ...['untrusted', 'needs_review', 'held', 'untrusted_fields'].map((key) => ['record', key]),
+    ...['untrusted', 'needs_review', 'held', 'tainted_paths', 'reasons', 'untrusted_fields'].map(
+      (key) => ['revision', key],
+    ),
+  ])('refuses a %s summary without %s, or with it null', (kind, key) => {
+    // missing or null must not read as "trusted" / "nothing tainted"
+    const read =
+      kind === 'record'
+        ? (g: Record<string, unknown>) => getResourceGuardrailsSummary({ guardrails: g })
+        : (g: Record<string, unknown>) => getRevisionGuardrailsSummary({ guardrails: g });
+    const base: Record<string, unknown> = kind === 'record' ? RECORD_SUMMARY : REVISION_SUMMARY;
+    expect(() => read(without(base, key))).toThrow(TypeError);
+    expect(() => read({ ...base, [key]: null })).toThrow(TypeError);
   });
 
   it.each([
@@ -622,8 +650,10 @@ describe('guardrails summaries', () => {
     { review_state: true },
     { verdict: ['clean'] },
     { reason: {} },
-  ])('refuses a malformed summary %j', (guardrails) => {
-    expect(() => getRevisionGuardrailsSummary({ guardrails })).toThrow(TypeError);
+  ])('refuses a malformed summary %j', (changes) => {
+    expect(() =>
+      getRevisionGuardrailsSummary({ guardrails: { ...REVISION_SUMMARY, ...changes } }),
+    ).toThrow(TypeError);
   });
 });
 

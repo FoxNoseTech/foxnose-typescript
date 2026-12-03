@@ -425,9 +425,41 @@ describe('file trust', () => {
     const record = withTrust({ provenance: p });
     expect(isRecognizedRecordTrust(getRecordTrust(record)!)).toBe(false);
     expect(getUntrustedFields(record)).toEqual(Object.keys(record.data).sort());
-    for (const known of ['recorded', 'unknown']) {
-      expect(isRecognizedRecordTrust(getRecordTrust(withTrust({ provenance: known }))!)).toBe(true);
-    }
+    expect(isRecognizedRecordTrust(getRecordTrust(withTrust({ provenance: 'recorded' }))!)).toBe(
+      true,
+    );
+    const empty = withTrust({ provenance: 'unknown', tainted_paths: [], writers: {}, sources: {} });
+    expect(isRecognizedRecordTrust(getRecordTrust(empty)!)).toBe(true);
+    expect(getUntrustedFields(empty)).toEqual([]);
+  });
+
+  it.each([
+    {},
+    { writers: {}, sources: {} },
+    { tainted_paths: [], sources: {} },
+    { tainted_paths: [], writers: {}, sources: { '/body': 'x' } },
+  ])('unknown provenance with paths %j is malformed', (changes) => {
+    // core lists no paths, writers or sources when the writers were not recorded
+    const record = withTrust({ provenance: 'unknown', ...changes });
+    expect(() => getRecordTrust(record)).toThrow(MalformedTrustMetadataError);
+    expect(() => getUntrustedFields(record)).toThrow(MalformedTrustMetadataError);
+  });
+
+  it.each(
+    [null, 123, '', 'absent'].flatMap((uuid) =>
+      ['absent', null, 'x', 'ok'].map((trust) => [uuid, trust] as const),
+    ),
+  )('a default file block with uuid %j and trust %j is still a files record', (uuid, trust) => {
+    // `file` with processing marks a files record whatever its uuid, so a missing or
+    // malformed uuid or trust fails closed instead of reading as plain
+    const block: Record<string, unknown> = { processing: 'storage_only', original_filename: 'x' };
+    if (uuid !== 'absent') block.uuid = uuid;
+    const data: Record<string, unknown> = { file: block, label: 'x' };
+    if (trust !== 'absent') data.trust = trust === 'ok' ? FILE_TRUST : trust;
+    expect(() => getFileTrust({ data })).toThrow(MalformedTrustMetadataError);
+    expect(() => getUntrustedFields({ data })).toThrow(MalformedTrustMetadataError);
+    // another key still needs uuid, processing and tainted_paths
+    expect(getFileTrust({ data: { asset: block, label: 'x' } })).toBeNull();
   });
 
   it('unrecognized trust lists only the real data fields', () => {

@@ -194,6 +194,8 @@ function parseRecordTrust(value: unknown): RecordTrust {
     !(value.screened === true && value.verdict === undefined) &&
     writers.length === tainted.size &&
     writers.every((path) => tainted.has(path)) &&
+    // writers not recorded: no path is known to be tainted (nor, so, a writer or source)
+    !(value.provenance === 'unknown' && tainted.size > 0) &&
     (!ok || Object.keys(value.sources as object).every((path) => tainted.has(path)));
   if (!ok || !consistent) {
     throw new MalformedTrustMetadataError('_sys.trust is malformed');
@@ -271,16 +273,16 @@ export function getRecordTrust(record: unknown): RecordTrust | null {
 
 function fileBlocks(data: Record<string, unknown>): Record<string, unknown>[] {
   // The objects of `data` that are a file block on their own: `file` (the default key)
-  // with `uuid` and `processing`, which a storage-only block also has, or one under
-  // any key with the `tainted_paths` an agent-ready block adds. A customer component
+  // with `processing`, which a storage-only block also has (a missing `uuid` then
+  // leaves `upload` unbound: malformed, not skipped), or one under any key with the
+  // `uuid` and `tainted_paths` an agent-ready block adds. A customer component
   // elsewhere with only `uuid` and `processing` is not a file block.
   return Object.entries(data)
     .filter(
       ([key, value]) =>
         isObject(value) &&
-        'uuid' in value &&
         'processing' in value &&
-        (key === DEFAULT_FILE_BLOCK_KEY || 'tainted_paths' in value),
+        (key === DEFAULT_FILE_BLOCK_KEY || ('uuid' in value && 'tainted_paths' in value)),
     )
     .map(([, value]) => value as Record<string, unknown>);
 }
@@ -315,7 +317,7 @@ function isFilesData(data: Record<string, unknown>): boolean {
  * Read the trust object of a files record (`data.trust`).
  *
  * A files record is one whose `data.trust` has source `end_user_upload`, or whose
- * `data` holds its file block: `file` with `uuid` and `processing`, an object under
+ * `data` holds its file block: `file` with `processing`, an object under
  * another key with `uuid`, `processing` and `tainted_paths`, or an object with
  * `processing` whose `uuid` is `data.trust.upload`. `upload` names the `uuid` of the
  * file block, which a files record always has.

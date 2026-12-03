@@ -1588,9 +1588,7 @@ function isPlainObject(value: unknown): value is Record<string, unknown> {
 }
 
 function untrustedFields(value: unknown): GuardrailsUntrustedField[] {
-  if (value === undefined || value === null) {
-    return [];
-  }
+  // always sent: missing or null must not read as "nothing untrusted"
   if (!Array.isArray(value) || !value.every(isUntrustedField)) {
     throw new TypeError('guardrails.untrusted_fields is malformed');
   }
@@ -1622,9 +1620,7 @@ function str(value: unknown, name: string): string | null {
 }
 
 function bool(value: unknown, name: string): boolean {
-  if (value === undefined || value === null) {
-    return false;
-  }
+  // always sent: missing or null must not read as false
   if (typeof value !== 'boolean') {
     throw new TypeError(`guardrails.${name} is not a boolean`);
   }
@@ -1671,7 +1667,6 @@ export function getRevisionGuardrailsSummary(
     throw new TypeError('guardrails is not an object');
   }
   const list = (v: unknown, name: string): string[] => {
-    if (v === undefined || v === null) return [];
     if (!Array.isArray(v) || !v.every((x) => typeof x === 'string')) {
       throw new TypeError(`guardrails.${name} is not a list of strings`);
     }
