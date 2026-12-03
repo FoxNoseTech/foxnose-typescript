@@ -159,6 +159,15 @@ describe('record trust', () => {
     },
   );
 
+  it.each(['verdict', 'reasons'])('%s without its partner is malformed', (key) => {
+    for (const record of [
+      { ...RECORD, _sys: { ...RECORD._sys, trust: without(TRUST, key) } },
+      withTrust({ [key]: null }),
+    ]) {
+      expect(() => getRecordTrust(record)).toThrow(MalformedTrustMetadataError);
+    }
+  });
+
   it('does not quote the record in the error', () => {
     expect(() => getRecordTrust(withTrust({ version: 'secret-ish value' }))).toThrow(
       expect.objectContaining({ message: expect.not.stringContaining('secret-ish') }),
@@ -205,6 +214,11 @@ describe('file trust', () => {
     withFileTrust({ redacted: [{ ...REGION, page: 0 }] }),
     withFileTrust({ unreliable: [{ ...FLAG, page: -1 }] }),
     withFileTrust({ unreliable: [{ ...FLAG, lines: [-1] }] }),
+    // x0 <= x1 and y0 <= y1
+    withFileTrust({ redacted: [{ ...REGION, boxes: [[0.9, 0.1, 0.1, 0.2]] }] }),
+    withFileTrust({ unreliable: [{ ...FLAG, boxes: [[0.1, 0.9, 0.2, 0.1]] }] }),
+    // scope is line, page or region (or null)
+    withFileTrust({ unreliable: [{ ...FLAG, scope: 'not-a-scope' }] }),
   ])('a missing or malformed file trust field throws (%#)', (data) => {
     expect(() => getFileTrust({ data })).toThrow(MalformedTrustMetadataError);
   });
@@ -217,6 +231,11 @@ describe('file trust', () => {
     const trust = getFileTrust({ data })!;
     expect(trust.unreliable[0].scope).toBeNull();
     expect(trust.redacted[0].boxes).toEqual([[0, 0.5, 1, 1]]);
+    // a zero-width box and a page-scope flag with a line (core writes both)
+    const flag = { ...FLAG, scope: 'page', lines: [0], boxes: [[0.5, 0, 0.5, 1]] };
+    expect(getFileTrust({ data: withFileTrust({ unreliable: [flag] }) })!.unreliable[0].scope).toBe(
+      'page',
+    );
   });
 
   it("reads a file block under the collection's own key", () => {
@@ -236,8 +255,9 @@ describe('file trust', () => {
     expect(() => getFileTrust({ data: { scan: data.scan, content: [] } })).toThrow(
       MalformedTrustMetadataError,
     );
-    // data.trust from the upload pipeline marks a files record on its own
-    expect(getFileTrust({ data: { trust } })!.verdict).toBe('clean');
+    // data.trust marks a files record on its own; without its file block it is
+    // malformed (upload names a block that is not there)
+    expect(() => getFileTrust({ data: { trust } })).toThrow(MalformedTrustMetadataError);
   });
 
   it('is null outside a files record', () => {
@@ -290,17 +310,36 @@ describe('file trust', () => {
   );
 
   it('reads a file trust object with an unknown source instead of skipping it', () => {
-    // trust-only projection: no file block, a source this SDK does not know
-    const data = { trust: { ...FILE_TRUST, source: 'future_source' }, body: 'x' };
+    // a source this SDK does not know
+    const data = {
+      file: FILE_RECORD.data.file,
+      trust: { ...FILE_TRUST, source: 'future_source' },
+      body: 'x',
+    };
     const trust = getFileTrust({ data })!;
     expect(isRecognizedFileTrust(trust)).toBe(false);
-    expect(getUntrustedFields({ data })).toEqual(['body', 'trust']);
+    expect(getUntrustedFields({ data })).toEqual(['body', 'file', 'trust']);
     for (const source of [null, 5, ['end_user_upload']]) {
       expect(() => getFileTrust({ data: { trust: { ...FILE_TRUST, source } } })).toThrow(
         MalformedTrustMetadataError,
       );
     }
   });
+
+  it.each(['upload', 'verdict', 'tainted_paths', 'redacted'])(
+    'a truncated file trust object without %s and with an unknown source is refused',
+    (key) => {
+      // no file block, an unknown source and a missing key: still read, and refused
+      const trust = without({ ...FILE_TRUST, source: 'future_source' }, key);
+      for (const data of [
+        { trust, content: 'x' },
+        { ...FILE_RECORD.data, trust },
+      ]) {
+        expect(() => getFileTrust({ data })).toThrow(MalformedTrustMetadataError);
+        expect(() => getUntrustedFields({ data })).toThrow(MalformedTrustMetadataError);
+      }
+    },
+  );
 
   it('unrecognized trust lists only the real data fields', () => {
     // paths an unrecognized object lists are not read

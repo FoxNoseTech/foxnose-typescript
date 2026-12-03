@@ -454,6 +454,35 @@ describe('client-side refusals', () => {
         }),
       /integer/,
     ],
+    ...[true, 1.5, '60', NaN, Infinity].flatMap(
+      (bad): Array<[string, (c: ManagementClient) => Promise<unknown>, RegExp]> => [
+        [
+          `create limit ${String(bad)}`,
+          (c) =>
+            c.createTenantSigningKey({
+              parent_key: 'p',
+              anchor_collections: [COL],
+              apis: {},
+              generate: true,
+              limits: { rpm_per_subject: bad as never },
+            }),
+          /limits\.rpm_per_subject must be an integer/,
+        ],
+        [
+          `patch limit ${String(bad)}`,
+          (c) =>
+            c.updateTenantSigningKey(KID, {
+              limits: { uploads_per_subject_per_hour: bad as never },
+            }),
+          /limits\.uploads_per_subject_per_hour must be an integer/,
+        ],
+        [
+          `environment limit ${String(bad)}`,
+          (c) => c.updateTenantLimits({ rpm_per_anchor: bad as never }),
+          /limits\.rpm_per_anchor must be an integer/,
+        ],
+      ],
+    ),
     ['empty patch', (c) => c.updateTenantSigningKey(KID, {}), /at least one/],
     [
       'invalid date',

@@ -174,6 +174,16 @@ function isInteger(value: unknown): boolean {
   return typeof value === 'number' && Number.isSafeInteger(value);
 }
 
+/** Per-key or environment limits, each an integer or `null`. */
+function limitValues(limits: Record<string, unknown>, name: string): Record<string, unknown> {
+  for (const [key, value] of Object.entries(limits)) {
+    if (value !== null && value !== undefined && !isInteger(value)) {
+      throw new Error(`${name}.${key} must be an integer or null`);
+    }
+  }
+  return limits;
+}
+
 // An ISO 8601 timestamp with a UTC offset (`Z` or `+hh:mm`), extended or basic form.
 // An ISO 8601 calendar date and time with a UTC offset, extended or basic form.
 const TIMESTAMP_WITH_OFFSET =
@@ -260,7 +270,7 @@ function signingKeyBody(request: TenantSigningKeyCreateRequest): Record<string, 
     }
   }
   if (request.limits !== undefined) {
-    body.limits = request.limits;
+    body.limits = limitValues(request.limits, 'limits');
   }
   if (request.description !== undefined) {
     body.description = request.description;
@@ -274,7 +284,7 @@ function signingKeyPatchBody(changes: TenantSigningKeyUpdateRequest): Record<str
     body.description = changes.description;
   }
   if (changes.limits !== undefined) {
-    body.limits = changes.limits;
+    body.limits = changes.limits === null ? null : limitValues(changes.limits, 'limits');
   }
   if (changes.not_before !== undefined) {
     body.not_before = cutoff(changes.not_before, 'not_before', true);
@@ -2450,11 +2460,14 @@ export class ManagementClient {
   /** Replace the environment's tenant-token rate limits. A field left out returns to its default. */
   async updateTenantLimits(limits: Partial<TenantLimitValues>): Promise<TenantLimits> {
     return this.request('PUT', `${this.paths.tenantLimitsRoot()}/`, {
-      jsonBody: {
-        rpm_per_subject: limits.rpm_per_subject ?? null,
-        rpm_per_anchor: limits.rpm_per_anchor ?? null,
-        uploads_per_subject_per_hour: limits.uploads_per_subject_per_hour ?? null,
-      },
+      jsonBody: limitValues(
+        {
+          rpm_per_subject: limits.rpm_per_subject ?? null,
+          rpm_per_anchor: limits.rpm_per_anchor ?? null,
+          uploads_per_subject_per_hour: limits.uploads_per_subject_per_hour ?? null,
+        },
+        'limits',
+      ),
     });
   }
 
