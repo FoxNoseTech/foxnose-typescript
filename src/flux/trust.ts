@@ -182,9 +182,19 @@ function parseRecordTrust(value: unknown): RecordTrust {
     isStringArray(value.tainted_paths) &&
     isStringMap(value.writers) &&
     isStringMap(value.sources);
-  // A screened revision carries verdict and reasons together; one alone is truncated.
-  const together = (value.verdict == null) === (value.reasons == null);
-  if (!ok || !together) {
+  // A screened revision carries verdict and reasons together (absent, never null), and
+  // `screened` only with them; one writer per tainted path, a source only for one.
+  const tainted = new Set(ok ? (value.tainted_paths as string[]) : []);
+  const writers = ok ? Object.keys(value.writers as object) : [];
+  const consistent =
+    value.verdict !== null &&
+    value.reasons !== null &&
+    (value.verdict === undefined) === (value.reasons === undefined) &&
+    !(value.screened === true && value.verdict === undefined) &&
+    writers.length === tainted.size &&
+    writers.every((path) => tainted.has(path)) &&
+    (!ok || Object.keys(value.sources as object).every((path) => tainted.has(path)));
+  if (!ok || !consistent) {
     throw new MalformedTrustMetadataError('_sys.trust is malformed');
   }
   const trust = { ...value } as RecordTrust;
@@ -224,12 +234,13 @@ function parseFileTrust(value: unknown): FileContentTrust {
   return trust;
 }
 
-/** Whether this SDK knows a record trust object's version and source. */
+/** Whether this SDK knows a record trust object's version, source, path format and verdict. */
 export function isRecognizedRecordTrust(trust: RecordTrust): boolean {
   return (
     trust.version === 1 &&
     trust.source === RECORD_TRUST_SOURCE &&
-    trust.path_format === 'json_pointer'
+    trust.path_format === 'json_pointer' &&
+    (trust.verdict === undefined || FILE_VERDICTS.includes(trust.verdict as string))
   );
 }
 
@@ -311,9 +322,9 @@ export function getFileTrust(record: unknown): FileContentTrust | null {
     throw new MalformedTrustMetadataError('a files record has no data.trust');
   }
   const trust = parseFileTrust(data.trust);
-  const uploads = fileBlocks(data).map((block) =>
-    block.uuid === undefined || block.uuid === null || block.uuid === '' ? '' : String(block.uuid),
-  );
+  const uploads = fileBlocks(data)
+    .map((block) => block.uuid)
+    .filter((uuid): uuid is string => typeof uuid === 'string' && uuid.length > 0);
   if (!uploads.includes(trust.upload)) {
     throw new MalformedTrustMetadataError("data.trust.upload is not a file block's uuid");
   }

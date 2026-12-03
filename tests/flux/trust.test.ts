@@ -101,7 +101,7 @@ describe('record trust', () => {
   });
 
   it('reads an object without verdict and reasons (provenance mode)', () => {
-    const rest = without(without(TRUST, 'verdict'), 'reasons');
+    const rest = { ...without(without(TRUST, 'verdict'), 'reasons'), screened: false };
     const trust = getRecordTrust({ _sys: { trust: rest }, data: {} })!;
     expect(trust.verdict).toBeUndefined();
     expect(isRecognizedRecordTrust(trust)).toBe(true);
@@ -166,6 +166,26 @@ describe('record trust', () => {
     ]) {
       expect(() => getRecordTrust(record)).toThrow(MalformedTrustMetadataError);
     }
+  });
+
+  it.each([
+    { screened: false, verdict: null, reasons: null },
+    { screened: true, verdict: undefined, reasons: undefined },
+    { writers: {} },
+    { writers: { '/body': 'mcp_agent' } },
+    { writers: { ...TRUST.writers, '/other': 'mcp_agent' } },
+    { sources: { '/other': 's' } },
+  ])('inconsistent record trust %j is malformed', (changes) => {
+    const trust: Record<string, unknown> = { ...TRUST, ...changes };
+    for (const key of Object.keys(changes)) if (trust[key] === undefined) delete trust[key];
+    const record = { ...RECORD, _sys: { ...RECORD._sys, trust } };
+    expect(() => getRecordTrust(record)).toThrow(MalformedTrustMetadataError);
+  });
+
+  it('an unknown record verdict is not recognized', () => {
+    const record = withTrust({ verdict: 'trusted', reasons: [] });
+    expect(isRecognizedRecordTrust(getRecordTrust(record)!)).toBe(false);
+    expect(getUntrustedFields(record)).toEqual(['a/b', 'body', 'subject']);
   });
 
   it('does not quote the record in the error', () => {
@@ -291,6 +311,18 @@ describe('file trust', () => {
     expect(getUntrustedFields({ data: { file: block, trust } })).toEqual(['file']);
   });
 
+  it.each([123, null, '', ['9b1e5c3a']])(
+    'a file block with a malformed uuid %j binds no upload',
+    (uuid) => {
+      const data = {
+        ...FILE_RECORD.data,
+        file: { ...FILE_RECORD.data.file, uuid },
+        trust: { ...FILE_TRUST, upload: uuid === null || uuid === '' ? '' : String(uuid) },
+      };
+      expect(() => getFileTrust({ data })).toThrow(MalformedTrustMetadataError);
+    },
+  );
+
   it.each(['', 'other-upload', '9B1E5C3A'])(
     "an upload %j that is not the file block's uuid is malformed",
     (upload) => {
@@ -343,11 +375,16 @@ describe('file trust', () => {
 
   it('unrecognized trust lists only the real data fields', () => {
     // paths an unrecognized object lists are not read
-    expect(getUntrustedFields(withTrust({ version: 2, tainted_paths: ['/ghost'] }))).toEqual([
-      'a/b',
-      'body',
-      'subject',
-    ]);
+    expect(
+      getUntrustedFields(
+        withTrust({
+          version: 2,
+          tainted_paths: ['/ghost'],
+          writers: { '/ghost': 'x' },
+          sources: {},
+        }),
+      ),
+    ).toEqual(['a/b', 'body', 'subject']);
     const data = withFileTrust({ version: 2, tainted_paths: ['ghost'] });
     expect(getUntrustedFields({ data })).toEqual(Object.keys(FILE_RECORD.data).sort());
   });
