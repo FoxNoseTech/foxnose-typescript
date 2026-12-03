@@ -669,9 +669,9 @@ export function tenantTokenFetch(
     const baseFetch = options?.fetch ?? globalThis.fetch;
     const isRequest = typeof Request !== 'undefined' && input instanceof Request;
     const signal = init?.signal ?? (isRequest ? (input as Request).signal : undefined);
+    // A Request that carries a body is sent once, whatever body init supplies.
     const canReplay =
-      replayableBody(init?.body) &&
-      !(isRequest && (input as Request).body !== null && init?.body == null);
+      replayableBody(init?.body) && !(isRequest && (input as Request).body !== null);
 
     const send = async (): Promise<{ response: Response; authorization: string }> => {
       const authorization = `Bearer ${await source.token()}`;

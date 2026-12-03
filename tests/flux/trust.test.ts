@@ -107,13 +107,19 @@ describe('record trust', () => {
     expect(isRecognizedRecordTrust(trust)).toBe(true);
   });
 
-  it.each(['version', 'source', 'provenance', 'screened', 'tainted_paths', 'writers', 'sources'])(
-    'a record trust object without %s throws',
-    (key) => {
-      const record = { ...RECORD, _sys: { ...RECORD._sys, trust: without(TRUST, key) } };
-      expect(() => getRecordTrust(record)).toThrow(MalformedTrustMetadataError);
-    },
-  );
+  it.each([
+    'version',
+    'source',
+    'provenance',
+    'screened',
+    'path_format',
+    'tainted_paths',
+    'writers',
+    'sources',
+  ])('a record trust object without %s throws', (key) => {
+    const record = { ...RECORD, _sys: { ...RECORD._sys, trust: without(TRUST, key) } };
+    expect(() => getRecordTrust(record)).toThrow(MalformedTrustMetadataError);
+  });
 
   it.each([
     withTrust({ version: '1' }),
@@ -134,6 +140,7 @@ describe('record trust', () => {
     withTrust({ provenance: null }),
     withTrust({ writers: null }),
     withTrust({ sources: null }),
+    withTrust({ path_format: null }),
     { _sys: { trust: null }, data: {} },
     { _sys: { trust: 'trusted' }, data: {} },
     { _sys: { trust: [] }, data: {} },
@@ -159,14 +166,6 @@ describe('record trust', () => {
     expect(() => getRecordTrust(withTrust({ version: 'secret-ish value' }))).toThrow(
       MalformedTrustMetadataError,
     );
-  });
-
-  it('a missing path_format taints every field', () => {
-    const trust: Record<string, unknown> = { ...TRUST };
-    delete trust.path_format;
-    const record = { ...RECORD, _sys: { ...RECORD._sys, trust } };
-    expect(isRecognizedRecordTrust(getRecordTrust(record)!)).toBe(false);
-    expect(getUntrustedFields(record)).toEqual(['a/b', 'body', 'subject']);
   });
 });
 
@@ -196,6 +195,16 @@ describe('file trust', () => {
     withFileTrust({ redacted: [{ ...REGION, boxes: [[Infinity]] }] }),
     withFileTrust({ redacted: [{ ...REGION, boxes: [[NaN]] }] }),
     withFileTrust({ redacted: [{ ...REGION, boxes: [{ secret: 1 }] }] }),
+    // a box is [x0, y0, x1, y1], each a fraction of the page
+    withFileTrust({ redacted: [{ ...REGION, boxes: [[]] }] }),
+    withFileTrust({ redacted: [{ ...REGION, boxes: [[0, 1, 0.5]] }] }),
+    withFileTrust({ redacted: [{ ...REGION, boxes: [[0, 0, 1, 1, 1]] }] }),
+    withFileTrust({ redacted: [{ ...REGION, boxes: [[0, 0, 1, 1.01]] }] }),
+    withFileTrust({ unreliable: [{ ...FLAG, boxes: [[-0.1, 0, 1, 1]] }] }),
+    // pages count from 1, lines from 0
+    withFileTrust({ redacted: [{ ...REGION, page: 0 }] }),
+    withFileTrust({ unreliable: [{ ...FLAG, page: -1 }] }),
+    withFileTrust({ unreliable: [{ ...FLAG, lines: [-1] }] }),
   ])('a missing or malformed file trust field throws (%#)', (data) => {
     expect(() => getFileTrust({ data })).toThrow(MalformedTrustMetadataError);
   });
@@ -235,12 +244,50 @@ describe('file trust', () => {
     expect(getFileTrust(RECORD)).toBeNull();
     expect(getFileTrust({ data: { trust: { anything: 1 } } })).toBeNull();
     // a customer component with uuid and processing is not a file block
-    for (const key of ['asset', 'file']) {
-      const ordinary = { data: { [key]: { uuid: 'c-1', processing: 'done' }, body: 'x' } };
-      expect(getFileTrust(ordinary)).toBeNull();
-      expect(getUntrustedFields(ordinary)).toEqual([]);
-    }
+    const ordinary = { data: { asset: { uuid: 'c-1', processing: 'done' }, body: 'x' } };
+    expect(getFileTrust(ordinary)).toBeNull();
+    expect(getUntrustedFields(ordinary)).toEqual([]);
   });
+
+  it('a storage-only file block without its trust is malformed', () => {
+    // A storage-only block has no tainted_paths; under `file` it is still a file
+    // block, so a missing or unreadable data.trust fails closed.
+    const block = { uuid: '9b1e5c3a', processing: 'storage_only', original_filename: 'x.pdf' };
+    for (const data of [
+      { file: block, label: 'x' },
+      { file: block, trust: 'trusted' },
+      { file: block, trust: null },
+    ]) {
+      expect(() => getFileTrust({ data })).toThrow(MalformedTrustMetadataError);
+      expect(() => getUntrustedFields({ data })).toThrow(MalformedTrustMetadataError);
+    }
+    const trust = {
+      ...FILE_TRUST,
+      processing: 'storage_only',
+      redacted: [],
+      unreliable: [],
+      tainted_paths: ['file.original_filename'],
+    };
+    expect(getUntrustedFields({ data: { file: block, trust } })).toEqual(['file']);
+  });
+
+  it.each(['', 'other-upload', '9B1E5C3A'])(
+    "an upload %j that is not the file block's uuid is malformed",
+    (upload) => {
+      const data = withFileTrust({ upload });
+      expect(() => getFileTrust({ data })).toThrow(MalformedTrustMetadataError);
+      expect(() => getUntrustedFields({ data })).toThrow(MalformedTrustMetadataError);
+    },
+  );
+
+  it.each([{ verdict: 'trusted' }, { processing: 'agent_ready_typo' }])(
+    'an unknown %j is not recognized',
+    (changes) => {
+      const data = withFileTrust(changes);
+      expect(isRecognizedFileTrust(getFileTrust({ data })!)).toBe(false);
+      expect(getUntrustedFields({ data })).toEqual(Object.keys(data).sort());
+    },
+  );
 
   it('reads a file trust object with an unknown source instead of skipping it', () => {
     // trust-only projection: no file block, a source this SDK does not know

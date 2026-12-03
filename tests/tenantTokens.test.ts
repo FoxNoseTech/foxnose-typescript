@@ -639,12 +639,15 @@ describe('tenantTokenFetch', () => {
     expect(seen).toHaveLength(1);
   });
 
-  it('sends a Request with a body once even when init.body is null', async () => {
-    const ctx = setup([401, 200]);
-    const request = new Request('https://x/mcp', { method: 'POST', body: '{"a":1}' });
-    expect((await ctx.wrapped(request, { body: null })).status).toBe(401);
-    expect(ctx.seen).toHaveLength(1);
-  });
+  it.each([null, '{"b":2}', new TextEncoder().encode('{"b":2}')])(
+    'sends a Request with a body once whatever init.body is (%#)',
+    async (body) => {
+      const ctx = setup([401, 200]);
+      const request = new Request('https://x/mcp', { method: 'POST', body: '{"a":1}' });
+      expect((await ctx.wrapped(request, { body })).status).toBe(401);
+      expect(ctx.seen).toHaveLength(1);
+    },
+  );
 
   it('replays a Request without a body, not one with a body', async () => {
     let ctx = setup([401, 200]);

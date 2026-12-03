@@ -232,7 +232,9 @@ export class HttpTransport {
     init.signal = controller.signal;
     try {
       const response = await fetch(url, init);
-      this.sentAuthorization.set(response, (init.headers as Record<string, string>).Authorization);
+      // Header names are case-insensitive: a strategy may send `authorization`.
+      const sent = new Headers(init.headers).get('authorization');
+      this.sentAuthorization.set(response, sent ?? undefined);
       return response;
     } finally {
       clearTimeout(timeoutId);
