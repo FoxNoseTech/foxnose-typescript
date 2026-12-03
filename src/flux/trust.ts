@@ -18,6 +18,7 @@
 export const RECORD_TRUST_SOURCE = 'record_write';
 export const FILE_TRUST_SOURCE = 'end_user_upload';
 const FILE_VERDICTS = ['clean', 'suspicious'];
+const PROVENANCE_STATES = ['recorded', 'unknown'];
 const FILE_PROCESSING = ['agent_ready', 'storage_only'];
 const FLAG_SCOPES = ['line', 'page', 'region'];
 /** The key of a collection's file block unless the collection names it otherwise. */
@@ -234,11 +235,12 @@ function parseFileTrust(value: unknown): FileContentTrust {
   return trust;
 }
 
-/** Whether this SDK knows a record trust object's version, source, path format and verdict. */
+/** Whether this SDK knows a record trust object's version, source, provenance, path format and verdict. */
 export function isRecognizedRecordTrust(trust: RecordTrust): boolean {
   return (
     trust.version === 1 &&
     trust.source === RECORD_TRUST_SOURCE &&
+    PROVENANCE_STATES.includes(trust.provenance) &&
     trust.path_format === 'json_pointer' &&
     (trust.verdict === undefined || FILE_VERDICTS.includes(trust.verdict as string))
   );
@@ -267,22 +269,10 @@ export function getRecordTrust(record: unknown): RecordTrust | null {
   return parseRecordTrust(sys.trust);
 }
 
-const FILE_TRUST_KEYS = ['upload', 'redacted', 'unreliable', 'tainted_paths'];
-
-function isFileTrustShaped(trust: unknown): boolean {
-  // A file trust object by its source, or by any key only a file trust object has,
-  // so an unknown source or a missing key is read (and refused or not recognized)
-  // instead of skipped.
-  return (
-    isObject(trust) &&
-    (trust.source === FILE_TRUST_SOURCE || FILE_TRUST_KEYS.some((key) => key in trust))
-  );
-}
-
 function fileBlocks(data: Record<string, unknown>): Record<string, unknown>[] {
-  // The objects of `data` that may be the file block: `file` (the default key) with
-  // `uuid` and `processing`, which a storage-only block also has, or one under any
-  // key with the `tainted_paths` an agent-ready block adds. A customer component
+  // The objects of `data` that are a file block on their own: `file` (the default key)
+  // with `uuid` and `processing`, which a storage-only block also has, or one under
+  // any key with the `tainted_paths` an agent-ready block adds. A customer component
   // elsewhere with only `uuid` and `processing` is not a file block.
   return Object.entries(data)
     .filter(
@@ -295,20 +285,40 @@ function fileBlocks(data: Record<string, unknown>): Record<string, unknown>[] {
     .map(([, value]) => value as Record<string, unknown>);
 }
 
+function hasBoundBlock(data: Record<string, unknown>, upload: unknown): boolean {
+  // Whether an object of `data` with `processing` has `upload` as its string `uuid`:
+  // the block `data.trust` names, under any key (a storage-only block under the
+  // collection's own key has no `tainted_paths`).
+  return (
+    typeof upload === 'string' &&
+    upload.length > 0 &&
+    Object.entries(data).some(
+      ([key, value]) =>
+        key !== 'trust' && isObject(value) && 'processing' in value && value.uuid === upload,
+    )
+  );
+}
+
 function isFilesData(data: Record<string, unknown>): boolean {
-  // A files record is known by its `data.trust` or by a file block.
-  return isFileTrustShaped(data.trust) || fileBlocks(data).length > 0;
+  // A files record is known by a `data.trust` with source `end_user_upload`, by a file
+  // block, or by an object that `data.trust.upload` names. A customer field named
+  // `trust` alone does not make one.
+  const trust = data.trust;
+  return (
+    (isObject(trust) && trust.source === FILE_TRUST_SOURCE) ||
+    fileBlocks(data).length > 0 ||
+    (isObject(trust) && hasBoundBlock(data, trust.upload))
+  );
 }
 
 /**
  * Read the trust object of a files record (`data.trust`).
  *
- * A files record is one whose `data.trust` is a file trust object (source
- * `end_user_upload`, or any of the `upload`, `redacted`, `unreliable` and
- * `tainted_paths` keys), or whose `data` holds a file block: `file` with `uuid` and
- * `processing`, or an object under another key with `uuid`, `processing` and
- * `tainted_paths`. `upload` names the `uuid` of the file block, which a files record
- * always has.
+ * A files record is one whose `data.trust` has source `end_user_upload`, or whose
+ * `data` holds its file block: `file` with `uuid` and `processing`, an object under
+ * another key with `uuid`, `processing` and `tainted_paths`, or an object with
+ * `processing` whose `uuid` is `data.trust.upload`. `upload` names the `uuid` of the
+ * file block, which a files record always has.
  * @returns `null` when the record is not a files record.
  * @throws MalformedTrustMetadataError The record is a files record and its `trust`
  *   is missing or cannot be read.
@@ -322,10 +332,7 @@ export function getFileTrust(record: unknown): FileContentTrust | null {
     throw new MalformedTrustMetadataError('a files record has no data.trust');
   }
   const trust = parseFileTrust(data.trust);
-  const uploads = fileBlocks(data)
-    .map((block) => block.uuid)
-    .filter((uuid): uuid is string => typeof uuid === 'string' && uuid.length > 0);
-  if (!uploads.includes(trust.upload)) {
+  if (!hasBoundBlock(data, trust.upload)) {
     throw new MalformedTrustMetadataError("data.trust.upload is not a file block's uuid");
   }
   return trust;

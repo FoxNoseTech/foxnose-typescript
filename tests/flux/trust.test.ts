@@ -352,26 +352,83 @@ describe('file trust', () => {
     expect(isRecognizedFileTrust(trust)).toBe(false);
     expect(getUntrustedFields({ data })).toEqual(['body', 'file', 'trust']);
     for (const source of [null, 5, ['end_user_upload']]) {
-      expect(() => getFileTrust({ data: { trust: { ...FILE_TRUST, source } } })).toThrow(
-        MalformedTrustMetadataError,
-      );
+      expect(() =>
+        getFileTrust({ data: { ...FILE_RECORD.data, trust: { ...FILE_TRUST, source } } }),
+      ).toThrow(MalformedTrustMetadataError);
     }
   });
 
   it.each(['upload', 'verdict', 'tainted_paths', 'redacted'])(
     'a truncated file trust object without %s and with an unknown source is refused',
     (key) => {
-      // no file block, an unknown source and a missing key: still read, and refused
+      // the file block makes it a files record: an unknown source and a missing key
+      // are read, and refused
       const trust = without({ ...FILE_TRUST, source: 'future_source' }, key);
-      for (const data of [
-        { trust, content: 'x' },
-        { ...FILE_RECORD.data, trust },
-      ]) {
-        expect(() => getFileTrust({ data })).toThrow(MalformedTrustMetadataError);
-        expect(() => getUntrustedFields({ data })).toThrow(MalformedTrustMetadataError);
-      }
+      const data = { ...FILE_RECORD.data, trust };
+      expect(() => getFileTrust({ data })).toThrow(MalformedTrustMetadataError);
+      expect(() => getUntrustedFields({ data })).toThrow(MalformedTrustMetadataError);
     },
   );
+
+  it.each([
+    { tainted_paths: ['/body'] },
+    { redacted: true, unreliable: 'sometimes' },
+    { upload: 'u-1', note: 'x' },
+    { ...FILE_TRUST, source: 'future_source' },
+  ])('a customer trust field %j is not file trust', (trust) => {
+    // without the source end_user_upload or a file block, a field named "trust" is
+    // the customer's own data, whatever keys it has
+    const data = { trust, body: 'x' };
+    expect(getFileTrust({ data })).toBeNull();
+    expect(getUntrustedFields({ data })).toEqual([]);
+    // a customer component that does not carry upload as its uuid binds nothing
+    expect(getFileTrust({ data: { ...data, asset: { uuid: 'c-1', processing: 'x' } } })).toBeNull();
+  });
+
+  it("binds upload to a storage-only block under the collection's own key", () => {
+    // Flux strips tainted_paths from a storage-only block, under any key
+    const block = { uuid: FILE_TRUST.upload, processing: 'storage_only', size: 10 };
+    const trust = {
+      ...FILE_TRUST,
+      processing: 'storage_only',
+      redacted: [],
+      unreliable: [],
+      tainted_paths: ['scan.original_filename'],
+    };
+    const data = { scan: block, trust, label: 'x' };
+    expect(getFileTrust({ data })!.tainted_paths).toEqual(['scan.original_filename']);
+    expect(getUntrustedFields({ data })).toEqual(['scan']);
+    for (const uuid of ['other', 123, '']) {
+      const moved = { ...data, scan: { ...block, uuid } };
+      // data.trust names no block: malformed
+      expect(() => getFileTrust({ data: moved })).toThrow(MalformedTrustMetadataError);
+      // with an unknown source and no block it names, it is not a files record
+      expect(
+        getFileTrust({ data: { ...moved, trust: { ...trust, source: 'future_source' } } }),
+      ).toBeNull();
+    }
+    // an unknown source is still read when the block it names is there
+    const unknown = { ...data, trust: { ...trust, source: 'future_source' } };
+    expect(isRecognizedFileTrust(getFileTrust({ data: unknown })!)).toBe(false);
+    expect(getUntrustedFields({ data: unknown })).toEqual(['label', 'scan', 'trust']);
+    // an object without processing is not a file block, whatever its uuid
+    expect(() =>
+      getFileTrust({ data: { scan: { uuid: FILE_TRUST.upload }, trust: FILE_TRUST } }),
+    ).toThrow(MalformedTrustMetadataError);
+    // data.trust does not name itself
+    expect(() =>
+      getFileTrust({ data: { trust: { ...FILE_TRUST, uuid: FILE_TRUST.upload } } }),
+    ).toThrow(MalformedTrustMetadataError);
+  });
+
+  it.each(['recored', '', 'RECORDED'])('an unknown provenance %j is not recognized', (p) => {
+    const record = withTrust({ provenance: p });
+    expect(isRecognizedRecordTrust(getRecordTrust(record)!)).toBe(false);
+    expect(getUntrustedFields(record)).toEqual(Object.keys(record.data).sort());
+    for (const known of ['recorded', 'unknown']) {
+      expect(isRecognizedRecordTrust(getRecordTrust(withTrust({ provenance: known }))!)).toBe(true);
+    }
+  });
 
   it('unrecognized trust lists only the real data fields', () => {
     // paths an unrecognized object lists are not read
