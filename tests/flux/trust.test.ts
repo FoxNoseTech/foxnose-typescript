@@ -421,6 +421,27 @@ describe('file trust', () => {
     ).toThrow(MalformedTrustMetadataError);
   });
 
+  it.each([
+    ['agent_ready', 'agent_ready', true],
+    ['storage_only', 'storage_only', true],
+    ['pending', 'storage_only', true], // Flux: anything else is storage_only
+    ['agent_ready', 'storage_only', false],
+    ['storage_only', 'agent_ready', false],
+    ['pending', 'agent_ready', false],
+  ] as const)('block processing %s with trust processing %s: consistent %s', (b, t, ok) => {
+    const data = {
+      ...FILE_RECORD.data,
+      file: { ...(FILE_RECORD.data.file as object), processing: b },
+      trust: { ...FILE_TRUST, processing: t },
+    };
+    if (ok) {
+      expect(getFileTrust({ data })!.processing).toBe(t);
+    } else {
+      expect(() => getFileTrust({ data })).toThrow(MalformedTrustMetadataError);
+      expect(() => getUntrustedFields({ data })).toThrow(MalformedTrustMetadataError);
+    }
+  });
+
   it.each(['recored', '', 'RECORDED'])('an unknown provenance %j is not recognized', (p) => {
     const record = withTrust({ provenance: p });
     expect(isRecognizedRecordTrust(getRecordTrust(record)!)).toBe(false);

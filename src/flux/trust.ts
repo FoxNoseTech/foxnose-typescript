@@ -287,18 +287,19 @@ function fileBlocks(data: Record<string, unknown>): Record<string, unknown>[] {
     .map(([, value]) => value as Record<string, unknown>);
 }
 
-function hasBoundBlock(data: Record<string, unknown>, upload: unknown): boolean {
-  // Whether an object of `data` with `processing` has `upload` as its string `uuid`:
-  // the block `data.trust` names, under any key (a storage-only block under the
-  // collection's own key has no `tainted_paths`).
-  return (
-    typeof upload === 'string' &&
-    upload.length > 0 &&
-    Object.entries(data).some(
-      ([key, value]) =>
-        key !== 'trust' && isObject(value) && 'processing' in value && value.uuid === upload,
-    )
+function boundBlock(
+  data: Record<string, unknown>,
+  upload: unknown,
+): Record<string, unknown> | undefined {
+  // The object of `data` with `processing` whose string `uuid` is `upload`: the block
+  // `data.trust` names, under any key (a storage-only block under the collection's own
+  // key has no `tainted_paths`).
+  if (typeof upload !== 'string' || upload.length === 0) return undefined;
+  const found = Object.entries(data).find(
+    ([key, value]) =>
+      key !== 'trust' && isObject(value) && 'processing' in value && value.uuid === upload,
   );
+  return found?.[1] as Record<string, unknown> | undefined;
 }
 
 function isFilesData(data: Record<string, unknown>): boolean {
@@ -309,7 +310,7 @@ function isFilesData(data: Record<string, unknown>): boolean {
   return (
     (isObject(trust) && trust.source === FILE_TRUST_SOURCE) ||
     fileBlocks(data).length > 0 ||
-    (isObject(trust) && hasBoundBlock(data, trust.upload))
+    (isObject(trust) && boundBlock(data, trust.upload) !== undefined)
   );
 }
 
@@ -320,7 +321,8 @@ function isFilesData(data: Record<string, unknown>): boolean {
  * `data` holds its file block: `file` with `processing`, an object under
  * another key with `uuid`, `processing` and `tainted_paths`, or an object with
  * `processing` whose `uuid` is `data.trust.upload`. `upload` names the `uuid` of the
- * file block, which a files record always has.
+ * file block, which a files record always has, and `processing` is `agent_ready`
+ * exactly when the block's is.
  * @returns `null` when the record is not a files record.
  * @throws MalformedTrustMetadataError The record is a files record and its `trust`
  *   is missing or cannot be read.
@@ -334,8 +336,17 @@ export function getFileTrust(record: unknown): FileContentTrust | null {
     throw new MalformedTrustMetadataError('a files record has no data.trust');
   }
   const trust = parseFileTrust(data.trust);
-  if (!hasBoundBlock(data, trust.upload)) {
+  const block = boundBlock(data, trust.upload);
+  if (block === undefined) {
     throw new MalformedTrustMetadataError("data.trust.upload is not a file block's uuid");
+  }
+  // Flux reports agent_ready exactly when the block is agent_ready (a processing this
+  // SDK does not know is left to isRecognizedFileTrust).
+  if (
+    FILE_PROCESSING.includes(trust.processing) &&
+    (block.processing === 'agent_ready') !== (trust.processing === 'agent_ready')
+  ) {
+    throw new MalformedTrustMetadataError('data.trust.processing disagrees with the file block');
   }
   return trust;
 }
