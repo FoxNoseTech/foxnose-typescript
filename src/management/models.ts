@@ -481,6 +481,8 @@ export interface APIInfo {
    * Covers public read traffic only — writes still require a key.
    */
   cors_origins?: string[];
+  /** `metadata` (records carry `_sys.trust`) or `off`. */
+  trust_delivery?: string | null;
   created_at: string;
   path?: string | null;
 }
@@ -1444,4 +1446,478 @@ export interface WebhookEventListParams {
   /** At most 200. */
   limit?: number;
   offset?: number;
+}
+
+// ---------------------------------------------------------------------------
+// Tenant signing keys and tenant limits
+// ---------------------------------------------------------------------------
+
+/**
+ * A tenant signing key: the public key your backend signs tenant tokens with.
+ * `status` is `active`, `revoked` or `parent_deleted`. Every field except
+ * `description`, `limits` and `not_before` is fixed at creation.
+ */
+export interface TenantSigningKey {
+  kid: string;
+  status: string;
+  parent_key: string;
+  public_key: string;
+  anchor_collections: string[];
+  collections: string[];
+  shared_read: string[];
+  apis: Record<string, string[]>;
+  max_ttl_seconds: number;
+  max_anchors: number;
+  limits: Record<string, number | null> | null;
+  not_before: string | null;
+  revocation_generation: number;
+  description: string;
+  created_at: string;
+  revoked_at: string | null;
+  revoked_by: string | null;
+  last_used_at: string | null;
+  oauth: null;
+  oauth_state: string;
+  [key: string]: unknown;
+}
+
+export type TenantSigningKeyList = PaginatedResponse<TenantSigningKey>;
+
+/**
+ * The answer to creating a signing key. `private_key` (base64 PKCS#8 DER) is set only
+ * when FoxNose generated the pair, only in this answer, and is not enumerable: read it
+ * as `created.private_key`; it stays out of `JSON.stringify` and logs.
+ */
+export interface TenantSigningKeyCreated extends TenantSigningKey {
+  private_key?: string | null;
+}
+
+/** The body of {@link ManagementClient.createTenantSigningKey}. Send exactly one of `public_key` and `generate`. */
+export interface TenantSigningKeyCreateRequest {
+  parent_key: FluxAPIKeyRef;
+  anchor_collections: CollectionRef[];
+  apis: Record<string, string[]>;
+  public_key?: string;
+  generate?: boolean;
+  collections?: CollectionRef[];
+  shared_read?: CollectionRef[];
+  max_ttl_seconds?: number;
+  max_anchors?: number;
+  limits?: { rpm_per_subject?: number | null; uploads_per_subject_per_hour?: number | null };
+  description?: string;
+}
+
+/** The body of {@link ManagementClient.updateTenantSigningKey}. Send at least one field. */
+export interface TenantSigningKeyUpdateRequest {
+  description?: string;
+  /** `null` clears the per-key limits. */
+  limits?: { rpm_per_subject?: number | null; uploads_per_subject_per_hour?: number | null } | null;
+  /** `'now'` (60 seconds from now), a `Date`, or an ISO 8601 time with an offset. */
+  not_before?: 'now' | Date | string;
+}
+
+/** A revocation entry. The `jti` or `sub` itself is not stored, only its hash. */
+export interface TenantTokenRevocation {
+  kind: 'jti' | 'sub' | string;
+  value_hash: string;
+  before?: string | null;
+  created_at?: string | null;
+  expires_at?: string | null;
+  revocation_generation?: number | null;
+  [key: string]: unknown;
+}
+
+/** Rate limits for tenant tokens. `null` means the default. */
+export interface TenantLimitValues {
+  /** Requests per minute for one end user (`sub`). */
+  rpm_per_subject: number | null;
+  /** Requests per minute for one owner record, across every token that names it. */
+  rpm_per_anchor: number | null;
+  /** Upload starts per hour for one end user (`sub`). */
+  uploads_per_subject_per_hour: number | null;
+}
+
+export interface TenantLimits extends TenantLimitValues {
+  defaults?: TenantLimitValues;
+  ceilings?: TenantLimitValues;
+  [key: string]: unknown;
+}
+
+// ---------------------------------------------------------------------------
+// Guardrails
+// ---------------------------------------------------------------------------
+
+/** A tainted field of a record or revision. `cause` is `writer`, `declared` or `schema`. */
+export interface GuardrailsUntrustedField {
+  path: string;
+  field_label?: string | null;
+  writer_type?: string | null;
+  cause?: string | null;
+  reviewed?: boolean | null;
+  principal_key?: string | null;
+  [key: string]: unknown;
+}
+
+/** A record's trust summary (`ResourceSummary.guardrails`). */
+export interface ResourceGuardrailsSummary {
+  untrusted: boolean;
+  needs_review: boolean;
+  verdict: string | null;
+  held: boolean;
+  untrusted_fields: GuardrailsUntrustedField[];
+  [key: string]: unknown;
+}
+
+/** A revision's trust summary (`RevisionSummary.guardrails`). */
+export interface RevisionGuardrailsSummary {
+  untrusted: boolean;
+  needs_review: boolean;
+  tainted_paths: string[];
+  state: string | null;
+  review_state: string | null;
+  verdict: string | null;
+  reason: string | null;
+  reasons: string[];
+  held: boolean;
+  untrusted_fields: GuardrailsUntrustedField[];
+  [key: string]: unknown;
+}
+
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return value !== null && typeof value === 'object' && !Array.isArray(value);
+}
+
+function untrustedFields(value: unknown): GuardrailsUntrustedField[] {
+  // always sent: missing or null must not read as "nothing untrusted"
+  if (!Array.isArray(value) || !value.every(isUntrustedField)) {
+    throw new TypeError('guardrails.untrusted_fields is malformed');
+  }
+  return value as GuardrailsUntrustedField[];
+}
+
+const UNTRUSTED_FIELD_STRINGS = ['field_label', 'writer_type', 'cause', 'principal_key'];
+
+/** Every documented field has its type; other fields pass through. */
+function isUntrustedField(value: unknown): boolean {
+  if (!isPlainObject(value) || typeof value.path !== 'string') {
+    return false;
+  }
+  const absentOrNull = (v: unknown) => v === undefined || v === null;
+  return (
+    UNTRUSTED_FIELD_STRINGS.every((k) => absentOrNull(value[k]) || typeof value[k] === 'string') &&
+    (absentOrNull(value.reviewed) || typeof value.reviewed === 'boolean')
+  );
+}
+
+function str(value: unknown, name: string): string | null {
+  if (value === undefined || value === null) {
+    return null;
+  }
+  if (typeof value !== 'string') {
+    throw new TypeError(`guardrails.${name} is not a string`);
+  }
+  return value;
+}
+
+function bool(value: unknown, name: string): boolean {
+  // always sent: missing or null must not read as false
+  if (typeof value !== 'boolean') {
+    throw new TypeError(`guardrails.${name} is not a boolean`);
+  }
+  return value;
+}
+
+/**
+ * A record's `guardrails` as a typed summary, or `null` when it has none.
+ * The field itself stays a plain object.
+ * @throws TypeError The summary does not have the documented shape.
+ */
+export function getResourceGuardrailsSummary(
+  resource: Pick<ResourceSummary, 'guardrails'>,
+): ResourceGuardrailsSummary | null {
+  const g = resource.guardrails;
+  if (g === undefined || g === null) {
+    return null;
+  }
+  if (!isPlainObject(g)) {
+    throw new TypeError('guardrails is not an object');
+  }
+  return {
+    ...g,
+    untrusted: bool(g.untrusted, 'untrusted'),
+    needs_review: bool(g.needs_review, 'needs_review'),
+    verdict: str(g.verdict, 'verdict'),
+    held: bool(g.held, 'held'),
+    untrusted_fields: untrustedFields(g.untrusted_fields),
+  };
+}
+
+/**
+ * A revision's `guardrails` as a typed summary, or `null` when it has none.
+ * @throws TypeError The summary does not have the documented shape.
+ */
+export function getRevisionGuardrailsSummary(
+  revision: Pick<RevisionSummary, 'guardrails'>,
+): RevisionGuardrailsSummary | null {
+  const g = revision.guardrails;
+  if (g === undefined || g === null) {
+    return null;
+  }
+  if (!isPlainObject(g)) {
+    throw new TypeError('guardrails is not an object');
+  }
+  const list = (v: unknown, name: string): string[] => {
+    if (!Array.isArray(v) || !v.every((x) => typeof x === 'string')) {
+      throw new TypeError(`guardrails.${name} is not a list of strings`);
+    }
+    return v as string[];
+  };
+  return {
+    ...g,
+    untrusted: bool(g.untrusted, 'untrusted'),
+    needs_review: bool(g.needs_review, 'needs_review'),
+    tainted_paths: list(g.tainted_paths, 'tainted_paths'),
+    state: str(g.state, 'state'),
+    review_state: str(g.review_state, 'review_state'),
+    verdict: str(g.verdict, 'verdict'),
+    reason: str(g.reason, 'reason'),
+    reasons: list(g.reasons, 'reasons'),
+    held: bool(g.held, 'held'),
+    untrusted_fields: untrustedFields(g.untrusted_fields),
+  };
+}
+
+/** The guardrails policy body keys the API accepts. */
+export const GUARDRAILS_POLICY_FIELDS = [
+  'mode',
+  'overrides',
+  'trusted_keys',
+  'acknowledge_agent_trust',
+  'link_allowlist',
+  'hold',
+  'suspicious_action',
+  'screen',
+  'max_screened_chars',
+] as const;
+
+/**
+ * A guardrails policy to send. Only the fields that are set are sent: a `mode` left
+ * out keeps the collection's mode. `hold`, `suspicious_action`, `screen` and
+ * `max_screened_chars` belong to `screened` mode.
+ */
+export interface GuardrailsPolicyBody {
+  mode?: 'off' | 'provenance' | 'screened';
+  overrides?: Record<string, string>;
+  trusted_keys?: string[];
+  acknowledge_agent_trust?: boolean;
+  link_allowlist?: string[];
+  hold?: boolean;
+  suspicious_action?: string;
+  screen?: string;
+  max_screened_chars?: number;
+}
+
+/** A Flux API that delivers the collection with trust metadata. */
+export interface GuardrailsDeliveredBy {
+  api_key: string;
+  name?: string | null;
+  trust_delivery?: string | null;
+}
+
+/** A collection's live guardrails policy. `version` is `null` without a policy. */
+export interface GuardrailsPolicy {
+  version: number | null;
+  body: GuardrailsPolicyBody & Record<string, unknown>;
+  config_hash: string | null;
+  created_at: string | null;
+  delivered_by: GuardrailsDeliveredBy[];
+  [key: string]: unknown;
+}
+
+/** A guardrails finding, with its words from the catalog. */
+export interface GuardrailsFinding {
+  kind: string;
+  sub_kind?: string | null;
+  /** `held` for a `screen_unavailable` finding. */
+  severity?: string | null;
+  path?: string | null;
+  detector?: string | null;
+  detector_version?: string | null;
+  detail?: Record<string, unknown> | null;
+  policy_version?: number | null;
+  created_at?: string | null;
+  title?: string | null;
+  field_label?: string | null;
+  summary?: string | null;
+  [key: string]: unknown;
+}
+
+/** One reason a revision is or was held. */
+export interface GuardrailsWhy {
+  code: string;
+  text: string;
+}
+
+export interface GuardrailsWriter {
+  writer_type?: string | null;
+  surface?: string | null;
+  principal_key?: string | null;
+  [key: string]: unknown;
+}
+
+export interface GuardrailsTaintedField {
+  path: string;
+  field_label?: string | null;
+  writer_type?: string | null;
+  revision_number?: number | null;
+  carried?: boolean | null;
+  cause?: string | null;
+  [key: string]: unknown;
+}
+
+/** The named fields of a held revision, without an index signature. */
+export interface HeldRevisionFields {
+  resource_key: string;
+  revision_key: string;
+  number?: number | null;
+  state?: string | null;
+  review_state?: string | null;
+  verdict?: string | null;
+  reasons: string[];
+  reviewed_by?: string | null;
+  reviewed_at?: string | null;
+  review_reason?: string | null;
+  release_policy?: string | null;
+  created_at?: string | null;
+  writer?: GuardrailsWriter | null;
+  tainted: GuardrailsTaintedField[];
+  findings: GuardrailsFinding[];
+  why: GuardrailsWhy[];
+}
+
+/**
+ * A retained held revision. `state` is `pending`, `failed` or `done`; `review_state`
+ * is `none`, `superseded`, `blocked` or `rejected`.
+ */
+export interface HeldRevision extends HeldRevisionFields {
+  [key: string]: unknown;
+}
+
+export type HeldRevisionList = PaginatedResponse<HeldRevision>;
+
+/** `needs_review`, `screening`, `blocked`, `rejected` or `superseded`. */
+export type HeldRevisionStatus =
+  | 'needs_review'
+  | 'screening'
+  | 'blocked'
+  | 'rejected'
+  | 'superseded';
+
+/** The answer to releasing or rejecting a held revision. */
+export interface HeldRevisionDecision {
+  revision_key: string;
+  published: boolean;
+  review_state?: string | null;
+  verdict?: string | null;
+  reasons?: string[] | null;
+  screened?: boolean | null;
+  [key: string]: unknown;
+}
+
+/** A held revision for a batch call: a pair, or an object with both keys. */
+export type HeldRevisionRef =
+  | readonly [resource: ResourceRef, revision: RevisionRef]
+  | { resource_key: string; revision_key: string };
+
+export interface GuardrailsBatchItemResult {
+  resource_key: string;
+  revision_key: string;
+  /** `rejected`, `queued` or `error`. */
+  outcome: string;
+  code?: string | null;
+}
+
+/** Every item's outcome, in request order. */
+export interface GuardrailsBatchResult {
+  results: GuardrailsBatchItemResult[];
+}
+
+export interface GuardrailsUsage {
+  backlog: { candidates: number; max_candidates?: number; bytes: number; max_bytes?: number };
+  screening_budget: {
+    available: boolean;
+    hour_ends_at?: string | null;
+    principals: Array<{
+      principal_key: string | null;
+      writer_type?: string | null;
+      trusted?: boolean | null;
+      used_chars: number;
+      limit?: number | null;
+      variants: Array<Record<string, unknown>>;
+    }>;
+    principals_total?: number;
+  };
+  [key: string]: unknown;
+}
+
+/**
+ * An entry of the environment's review queue. With `kind=held` it is a held revision
+ * plus `collection`, `collection_name` and `name`; with `kind=needs_review` it is a
+ * record with `guardrails`, `current_revision` and `current_revision_published_at`.
+ */
+export interface GuardrailsReviewItem extends Partial<Omit<HeldRevisionFields, 'resource_key'>> {
+  collection: string;
+  collection_name?: string | null;
+  resource_key: string;
+  name?: string | null;
+  guardrails?: ResourceGuardrailsSummary | null;
+  current_revision?: string | null;
+  current_revision_published_at?: string | null;
+  created_at?: string | null;
+  [key: string]: unknown;
+}
+
+export type GuardrailsReviewQueue = PaginatedResponse<GuardrailsReviewItem>;
+
+/** The team view of a revision's guardrails. */
+export interface RevisionGuardrails {
+  review: {
+    state: string | null;
+    review_state: string | null;
+    verdict: string | null;
+    reviewed_by: string | null;
+    reviewed_at: string | null;
+    reason: string | null;
+    release_policy: string | null;
+  } | null;
+  provenance: Record<string, unknown> | null;
+  findings: GuardrailsFinding[];
+  why: GuardrailsWhy[];
+  untrusted_fields: GuardrailsUntrustedField[];
+  needs_review: boolean;
+  [key: string]: unknown;
+}
+
+/** The revision created by marking a record as reviewed. */
+export interface MarkReviewedResult {
+  revision_key: string;
+  number: number;
+  tainted_paths: string[];
+}
+
+/** The wording the API uses for findings, states and writers. */
+export interface GuardrailsCatalog {
+  kinds: Record<string, { title: string; description: string }>;
+  unicode_classes?: Record<string, unknown>;
+  severities?: Record<string, unknown>;
+  writers?: Record<string, unknown>;
+  trust?: Record<string, unknown>;
+  provenance?: Record<string, unknown>;
+  verdicts?: Record<string, unknown>;
+  review_states?: Record<string, unknown>;
+  screening_states?: Record<string, unknown>;
+  held?: string;
+  causes?: Record<string, string>;
+  default_cause?: string;
+  [key: string]: unknown;
 }

@@ -170,25 +170,37 @@ export class HttpTransport {
     },
   ): Promise<Response> {
     const allowRetries = options?.allowRetries !== false;
+    let replayed = false;
     for (let attempt = 1; attempt <= this.retry.attempts; attempt++) {
-      const { url, init } = this.buildRequest(method, path, options);
-
-      const controller = new AbortController();
-      const timeoutId = setTimeout(() => controller.abort(), this.config.timeout);
-      init.signal = controller.signal;
-
+      // Built outside the try: an error from the auth strategy (a tenant token mint,
+      // a refused scope) is not a network failure, so it escapes as it is.
+      const request = this.buildRequest(method, path, options);
       let response: Response;
       try {
-        response = await fetch(url, init);
+        response = await this.send(request);
       } catch (err) {
-        clearTimeout(timeoutId);
         const delay = this.handleTransportError(err, method, attempt, !allowRetries);
         if (delay > 0) {
           await this.sleep(delay);
         }
         continue;
-      } finally {
-        clearTimeout(timeoutId);
+      }
+      if (!replayed && this.refreshAuthAfter(response)) {
+        // Flux authenticates before it processes a request, so a refused request,
+        // a write included, was not applied: send it once more, outside the
+        // ordinary retries.
+        replayed = true;
+        await response.body?.cancel().catch(() => undefined);
+        const again = this.buildRequest(method, path, options);
+        try {
+          response = await this.send(again);
+        } catch (err) {
+          const delay = this.handleTransportError(err, method, attempt, !allowRetries);
+          if (delay > 0) {
+            await this.sleep(delay);
+          }
+          continue;
+        }
       }
 
       if (response.status >= 400) {
@@ -210,6 +222,37 @@ export class HttpTransport {
     }
 
     throw new FoxnoseTransportError('All retry attempts exhausted');
+  }
+
+  /** Send one built request; the `Authorization` it carried is kept for the 401 hook. */
+  private async send(request: { url: string; init: RequestInit }): Promise<Response> {
+    const { url, init } = request;
+    const controller = new AbortController();
+    const timeoutId = setTimeout(() => controller.abort(), this.config.timeout);
+    init.signal = controller.signal;
+    try {
+      const response = await fetch(url, init);
+      // Header names are case-insensitive: a strategy may send `authorization`.
+      const sent = new Headers(init.headers).get('authorization');
+      this.sentAuthorization.set(response, sent ?? undefined);
+      return response;
+    } finally {
+      clearTimeout(timeoutId);
+    }
+  }
+
+  private readonly sentAuthorization = new WeakMap<Response, string | undefined>();
+
+  /** Whether the auth strategy wants a `401` sent once more with new credentials. */
+  private refreshAuthAfter(response: Response): boolean {
+    if (response.status !== 401 || typeof this.auth.refreshAfterUnauthorized !== 'function') {
+      return false;
+    }
+    return this.auth.refreshAfterUnauthorized(
+      response.status,
+      response.headers,
+      this.sentAuthorization.get(response),
+    );
   }
 
   private handleTransportError(

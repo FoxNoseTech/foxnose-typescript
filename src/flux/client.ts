@@ -112,6 +112,16 @@ function stripUndefined(obj: Record<string, any>): Record<string, any> {
  *
  * All methods are async and return parsed JSON responses.
  */
+/**
+ * Declares untrusted content for a collection's guardrails, next to `data` on a write:
+ * top-level fields to mark untrusted, and an optional `source` label
+ * (`[a-z0-9_-]{1,32}`).
+ */
+export interface WriteProvenance {
+  untrusted_fields: string[];
+  source?: string;
+}
+
 export class FluxClient {
   readonly apiPrefix: string;
   private readonly transport: HttpTransport;
@@ -175,16 +185,22 @@ export class FluxClient {
    *
    * Writes are never retried automatically: a failed write's outcome is
    * unknown, so re-read with a GET before retrying.
+   *
+   * `options.provenance` declares untrusted fields for the collection's guardrails,
+   * such as `{ untrusted_fields: ['body'], source: 'support-inbox' }`.
    */
   async createResource<T = any>(
     folderPath: string,
     data: Record<string, any>,
-    options?: { key?: string },
+    options?: { key?: string; provenance?: WriteProvenance },
   ): Promise<T> {
     const path = this.buildPath(folderPath, '/');
     const body: Record<string, any> = { data };
     if (options?.key !== undefined) {
       body.key = options.key;
+    }
+    if (options?.provenance !== undefined) {
+      body.provenance = options.provenance;
     }
     return this.transport.request('POST', path, { jsonBody: body, allowRetries: false });
   }
@@ -204,9 +220,14 @@ export class FluxClient {
     folderPath: string,
     resourceKey: string,
     data: Record<string, any>,
+    options?: { provenance?: WriteProvenance },
   ): Promise<T> {
     const path = this.buildPath(folderPath, `/${resourceKey}/`);
-    return this.transport.request('PUT', path, { jsonBody: { data }, allowRetries: false });
+    const body: Record<string, any> = { data };
+    if (options?.provenance !== undefined) {
+      body.provenance = options.provenance;
+    }
+    return this.transport.request('PUT', path, { jsonBody: body, allowRetries: false });
   }
 
   /**

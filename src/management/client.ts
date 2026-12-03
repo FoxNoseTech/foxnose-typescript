@@ -4,6 +4,26 @@ import { createConfig } from '../config.js';
 import { HttpTransport } from '../http.js';
 import { warnDeprecatedMethod } from '../_deprecation.js';
 import type {
+  GuardrailsBatchResult,
+  GuardrailsCatalog,
+  GuardrailsPolicy,
+  GuardrailsPolicyBody,
+  GuardrailsReviewQueue,
+  GuardrailsUsage,
+  HeldRevisionDecision,
+  HeldRevisionList,
+  HeldRevisionRef,
+  HeldRevisionStatus,
+  MarkReviewedResult,
+  RevisionGuardrails,
+  TenantLimitValues,
+  TenantLimits,
+  TenantSigningKey,
+  TenantSigningKeyCreateRequest,
+  TenantSigningKeyCreated,
+  TenantSigningKeyList,
+  TenantSigningKeyUpdateRequest,
+  TenantTokenRevocation,
   APICollectionList,
   APICollectionSummary,
   APIFolderList,
@@ -93,7 +113,7 @@ import type {
   WebhookSecretRotation,
   WebhookTestEvent,
 } from './models.js';
-import { resolveKey } from './models.js';
+import { GUARDRAILS_POLICY_FIELDS, resolveKey } from './models.js';
 import { managementPaths } from './paths.js';
 import type { ManagementPaths } from './paths.js';
 
@@ -138,6 +158,215 @@ function hideSecret<T extends { secret?: string | null }>(response: T): T {
   if (response && typeof response === 'object' && 'secret' in response) {
     Object.defineProperty(response, 'secret', {
       value: response.secret,
+      enumerable: false,
+      writable: false,
+      configurable: true,
+    });
+  }
+  return response;
+}
+
+// ---------------------------------------------------------------------------
+// Tenant signing keys and guardrails: request bodies
+// ---------------------------------------------------------------------------
+
+function isInteger(value: unknown): boolean {
+  return typeof value === 'number' && Number.isSafeInteger(value);
+}
+
+/** Per-key or environment limits, each an integer or `null`. */
+function limitValues(limits: Record<string, unknown>, name: string): Record<string, unknown> {
+  for (const [key, value] of Object.entries(limits)) {
+    if (value !== null && value !== undefined && !isInteger(value)) {
+      throw new Error(`${name}.${key} must be an integer or null`);
+    }
+  }
+  return limits;
+}
+
+// An ISO 8601 timestamp with a UTC offset (`Z` or `+hh:mm`), extended or basic form.
+// An ISO 8601 calendar date and time with a UTC offset, extended or basic form.
+const TIMESTAMP_WITH_OFFSET =
+  /^(\d{4})(-?)(\d{2})\2(\d{2})[Tt ](\d{2})(?:(:?)(\d{2})(?:\6(\d{2})(?:[.,](\d+))?)?)?(?:[Zz]|[+-](\d{2})(?::?(\d{2}))?)$/;
+const DAYS_IN_MONTH = [31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
+
+/**
+ * An ISO 8601 date and time with a UTC offset that core's parser reads: a calendar
+ * date (`YYYY-MM-DD` or `YYYYMMDD`), `T`, `t` or a space, a time, and `Z`,
+ * `+HH[[:]MM]` or `-HH[[:]MM]`. The date, the time and the offset must exist: no
+ * month 13, no 30 February, no hour 25, no offset +24:00. `24:00` is accepted as
+ * the end of the day, as core accepts it.
+ */
+function isTimestampWithOffset(value: string): boolean {
+  const match = TIMESTAMP_WITH_OFFSET.exec(value);
+  if (match === null) return false;
+  const n = (i: number) => Number(match[i] ?? 0);
+  const [year, month, day, hour, minute, second] = [1, 3, 4, 5, 7, 8].map(n);
+  const fraction = match[9] ?? '';
+  const leap = year % 4 === 0 && (year % 100 !== 0 || year % 400 === 0);
+  if (year < 1 || month < 1 || month > 12) return false;
+  const days = month === 2 && leap ? 29 : DAYS_IN_MONTH[month - 1];
+  if (day < 1 || day > days) return false;
+  if (hour === 24) {
+    // midnight at the end of the day, which does not exist after 9999-12-31
+    const lastDay = year === 9999 && month === 12 && day === 31;
+    if (minute || second || /[1-9]/.test(fraction) || lastDay) return false;
+  } else if (hour > 23 || minute > 59 || second > 59) {
+    return false;
+  }
+  if (match[10] !== undefined && (n(10) > 23 || n(11) > 59)) return false;
+  return true;
+}
+
+/** A cutoff time: a `Date`, an ISO 8601 string with a UTC offset, or `'now'` where allowed. */
+function cutoff(value: Date | string, name: string, allowNow: boolean): string {
+  if (value instanceof Date) {
+    if (Number.isNaN(value.getTime())) {
+      throw new Error(`${name} is an invalid Date`);
+    }
+    return value.toISOString();
+  }
+  if (typeof value !== 'string') {
+    throw new TypeError(`${name} must be a Date or a string`);
+  }
+  if (allowNow && value === 'now') {
+    return value;
+  }
+  if (!isTimestampWithOffset(value)) {
+    const expected = allowNow ? '"now" or ' : '';
+    throw new Error(`${name} must be ${expected}an ISO 8601 timestamp with a UTC offset`);
+  }
+  return value;
+}
+
+function signingKeyBody(request: TenantSigningKeyCreateRequest): Record<string, unknown> {
+  const hasPublic = request.public_key !== undefined;
+  const generate = request.generate === true;
+  if (hasPublic === generate) {
+    throw new Error('Pass exactly one of public_key and generate: true');
+  }
+  const body: Record<string, unknown> = {
+    parent_key: resolveKey(request.parent_key),
+    anchor_collections: request.anchor_collections.map((c) => resolveKey(c)),
+    apis: request.apis,
+  };
+  if (hasPublic) {
+    body.public_key = request.public_key;
+  } else {
+    body.generate = true;
+  }
+  if (request.collections !== undefined) {
+    body.collections = request.collections.map((c) => resolveKey(c));
+  }
+  if (request.shared_read !== undefined) {
+    body.shared_read = request.shared_read.map((c) => resolveKey(c));
+  }
+  for (const name of ['max_ttl_seconds', 'max_anchors'] as const) {
+    if (request[name] !== undefined) {
+      if (!isInteger(request[name])) {
+        throw new Error(`${name} must be an integer`);
+      }
+      body[name] = request[name];
+    }
+  }
+  if (request.limits !== undefined) {
+    body.limits = limitValues(request.limits, 'limits');
+  }
+  if (request.description !== undefined) {
+    body.description = request.description;
+  }
+  return body;
+}
+
+function signingKeyPatchBody(changes: TenantSigningKeyUpdateRequest): Record<string, unknown> {
+  const body: Record<string, unknown> = {};
+  if (changes.description !== undefined) {
+    body.description = changes.description;
+  }
+  if (changes.limits !== undefined) {
+    body.limits = changes.limits === null ? null : limitValues(changes.limits, 'limits');
+  }
+  if (changes.not_before !== undefined) {
+    body.not_before = cutoff(changes.not_before, 'not_before', true);
+  }
+  if (Object.keys(body).length === 0) {
+    throw new Error('Pass at least one of description, limits and not_before');
+  }
+  return body;
+}
+
+function revocationBody(entry: {
+  jti?: string;
+  sub?: string;
+  before?: Date | string;
+}): Record<string, unknown> {
+  if ((entry.jti === undefined) === (entry.sub === undefined)) {
+    throw new Error('Pass exactly one of jti and sub');
+  }
+  if (entry.jti !== undefined) {
+    if (entry.before !== undefined) {
+      throw new Error('before applies to a sub revocation only');
+    }
+    return { jti: entry.jti };
+  }
+  const body: Record<string, unknown> = { sub: entry.sub };
+  if (entry.before !== undefined) {
+    if (typeof entry.before === 'string' && entry.before.trim().toLowerCase() === 'now') {
+      throw new Error('before must be a time; leave it out for 60 seconds from now');
+    }
+    body.before = cutoff(entry.before, 'before', false);
+  }
+  return body;
+}
+
+const POLICY_FIELDS = new Set<string>(GUARDRAILS_POLICY_FIELDS);
+
+function guardrailsPolicyBody(payload: GuardrailsPolicyBody): Record<string, unknown> {
+  if (!payload || typeof payload !== 'object' || Array.isArray(payload)) {
+    throw new TypeError('payload must be an object');
+  }
+  const unknown = Object.keys(payload).filter((name) => !POLICY_FIELDS.has(name));
+  if (unknown.length > 0) {
+    throw new Error(`Unknown guardrails policy field(s): ${unknown.sort().join(', ')}`);
+  }
+  const body: Record<string, unknown> = {};
+  for (const [name, value] of Object.entries(payload)) {
+    if (value !== undefined) {
+      body[name] = value;
+    }
+  }
+  return body;
+}
+
+function heldItems(
+  items: readonly HeldRevisionRef[],
+): Array<{ resource_key: string; revision_key: string }> {
+  const seen = new Set<string>();
+  const result = items.map((item) => {
+    const pair = Array.isArray(item)
+      ? { resource_key: resolveKey(item[0]), revision_key: resolveKey(item[1]) }
+      : {
+          resource_key: (item as { resource_key: string }).resource_key,
+          revision_key: (item as { revision_key: string }).revision_key,
+        };
+    const id = `${pair.resource_key}\u0000${pair.revision_key}`;
+    if (seen.has(id)) {
+      throw new Error('Each held revision may appear once');
+    }
+    seen.add(id);
+    return pair;
+  });
+  if (result.length < 1 || result.length > 50) {
+    throw new Error('Pass 1 to 50 held revisions');
+  }
+  return result;
+}
+
+/** Make `private_key` non-enumerable, like a webhook secret. */
+function hidePrivateKey<T extends { private_key?: string | null }>(response: T): T {
+  if (response && typeof response === 'object' && 'private_key' in response) {
+    Object.defineProperty(response, 'private_key', {
+      value: response.private_key,
       enumerable: false,
       writable: false,
       configurable: true,
@@ -2142,6 +2371,259 @@ export class ManagementClient {
    */
   async getMyPermissions(): Promise<MyPermissions> {
     return this.request('GET', `${this.paths.myPermissionsRoot()}/`);
+  }
+
+  // ------------------------------------------------------------------ //
+  // Tenant signing keys and tenant limits
+  // ------------------------------------------------------------------ //
+
+  /**
+   * List the environment's tenant signing keys, revoked ones included, oldest first.
+   * Keys the caller cannot read are left out. `params` carries `limit` and `offset`.
+   */
+  async listTenantSigningKeys(options?: {
+    parentKey?: FluxAPIKeyRef;
+    params?: Record<string, any>;
+  }): Promise<TenantSigningKeyList> {
+    const params = { ...options?.params };
+    if (options?.parentKey !== undefined) {
+      params.parent_key = resolveKey(options.parentKey);
+    }
+    return this.request('GET', `${this.paths.tenantSigningKeysRoot()}/`, { params });
+  }
+
+  /**
+   * Register a tenant signing key, or have FoxNose generate the key pair.
+   *
+   * Send exactly one of `public_key` and `generate: true`. With `generate` the answer
+   * carries `private_key` once (not enumerable; it is not stored). To keep the private
+   * key on your side only, make the pair with {@link generateTenantSigningKey} and send
+   * its `publicKey`. Never retried automatically.
+   */
+  async createTenantSigningKey(
+    request: TenantSigningKeyCreateRequest,
+  ): Promise<TenantSigningKeyCreated> {
+    const created = await this.transport.request('POST', `${this.paths.tenantSigningKeysRoot()}/`, {
+      jsonBody: signingKeyBody(request),
+      allowRetries: false,
+    });
+    return hidePrivateKey(created);
+  }
+
+  /** Read one tenant signing key. */
+  async getTenantSigningKey(kid: string): Promise<TenantSigningKey> {
+    return this.request('GET', `${this.paths.tenantSigningKeyRoot(kid)}/`);
+  }
+
+  /**
+   * Change a signing key's label, per-key limits or cutoff for older tokens.
+   *
+   * `not_before: 'now'` means 60 seconds from now; an explicit time must be at least
+   * that far ahead. Tokens with `iat` before it are refused. It only moves forward.
+   */
+  async updateTenantSigningKey(
+    kid: string,
+    changes: TenantSigningKeyUpdateRequest,
+  ): Promise<TenantSigningKey> {
+    return this.request('PATCH', `${this.paths.tenantSigningKeyRoot(kid)}/`, {
+      jsonBody: signingKeyPatchBody(changes),
+    });
+  }
+
+  /** Revoke a signing key. Repeating the call also succeeds. */
+  async deleteTenantSigningKey(kid: string): Promise<void> {
+    await this.request('DELETE', `${this.paths.tenantSigningKeyRoot(kid)}/`, {
+      parseJson: false,
+    });
+  }
+
+  /**
+   * Refuse one token (`jti`) or one end user's tokens (`sub`, those with `iat` at or
+   * before `before`, 60 seconds from now by default). Send exactly one of `jti` and
+   * `sub`. Neither value is stored, only its hash. Never retried automatically.
+   */
+  async addTenantTokenRevocation(
+    kid: string,
+    entry: { jti?: string; sub?: string; before?: Date | string },
+  ): Promise<TenantTokenRevocation> {
+    return this.transport.request('POST', `${this.paths.tenantSigningKeyRoot(kid)}/revocations/`, {
+      jsonBody: revocationBody(entry),
+      allowRetries: false,
+    });
+  }
+
+  /** Read the environment's tenant-token rate limits, with defaults and ceilings. */
+  async getTenantLimits(): Promise<TenantLimits> {
+    return this.request('GET', `${this.paths.tenantLimitsRoot()}/`);
+  }
+
+  /** Replace the environment's tenant-token rate limits. A field left out returns to its default. */
+  async updateTenantLimits(limits: Partial<TenantLimitValues>): Promise<TenantLimits> {
+    return this.request('PUT', `${this.paths.tenantLimitsRoot()}/`, {
+      jsonBody: limitValues(
+        {
+          rpm_per_subject: limits.rpm_per_subject ?? null,
+          rpm_per_anchor: limits.rpm_per_anchor ?? null,
+          uploads_per_subject_per_hour: limits.uploads_per_subject_per_hour ?? null,
+        },
+        'limits',
+      ),
+    });
+  }
+
+  // ------------------------------------------------------------------ //
+  // Guardrails
+  // ------------------------------------------------------------------ //
+
+  /** Read a collection's guardrails policy. Without one, mode is `off` and `version` is `null`. */
+  async getGuardrailsPolicy(collectionKey: CollectionRef): Promise<GuardrailsPolicy> {
+    return this.request('GET', `${this.paths.guardrailsPolicyRoot(resolveKey(collectionKey))}/`);
+  }
+
+  /**
+   * Replace a collection's guardrails policy with a new version. Only the fields that
+   * are set are sent; a `mode` left out keeps the collection's mode. An unknown field
+   * throws before anything is sent.
+   */
+  async updateGuardrailsPolicy(
+    collectionKey: CollectionRef,
+    payload: GuardrailsPolicyBody,
+  ): Promise<GuardrailsPolicy> {
+    return this.request('PUT', `${this.paths.guardrailsPolicyRoot(resolveKey(collectionKey))}/`, {
+      jsonBody: guardrailsPolicyBody(payload),
+    });
+  }
+
+  /** List a collection's retained held revisions, newest first. `params` carries `limit` (at most 200) and `offset`. */
+  async listHeldRevisions(
+    collectionKey: CollectionRef,
+    options?: { status?: HeldRevisionStatus; params?: Record<string, any> },
+  ): Promise<HeldRevisionList> {
+    const params = { ...options?.params };
+    if (options?.status !== undefined) {
+      params.status = options.status;
+    }
+    return this.request('GET', `${this.paths.guardrailsHeldRoot(resolveKey(collectionKey))}/`, {
+      params,
+    });
+  }
+
+  /** Publish a held revision; it is re-evaluated under the live policy first. Never retried automatically. */
+  async releaseHeldRevision(
+    collectionKey: CollectionRef,
+    resourceKey: ResourceRef,
+    revisionKey: RevisionRef,
+  ): Promise<HeldRevisionDecision> {
+    const root = this.paths.revisionGuardrailsRoot(
+      resolveKey(collectionKey),
+      resolveKey(resourceKey),
+      resolveKey(revisionKey),
+    );
+    return this.transport.request('POST', `${root}/release/`, { allowRetries: false });
+  }
+
+  /** Reject a held revision; it is never published. `reason` is at most 500 characters. */
+  async rejectHeldRevision(
+    collectionKey: CollectionRef,
+    resourceKey: ResourceRef,
+    revisionKey: RevisionRef,
+    options?: { reason?: string },
+  ): Promise<HeldRevisionDecision> {
+    const root = this.paths.revisionGuardrailsRoot(
+      resolveKey(collectionKey),
+      resolveKey(resourceKey),
+      resolveKey(revisionKey),
+    );
+    return this.transport.request('POST', `${root}/reject/`, {
+      jsonBody: options?.reason === undefined ? undefined : { reason: options.reason },
+      allowRetries: false,
+    });
+  }
+
+  /** Reject up to 50 held revisions. Each item succeeds or fails on its own. */
+  async rejectHeldRevisions(
+    collectionKey: CollectionRef,
+    items: readonly HeldRevisionRef[],
+    options?: { reason?: string },
+  ): Promise<GuardrailsBatchResult> {
+    const body: Record<string, unknown> = { items: heldItems(items) };
+    if (options?.reason !== undefined) {
+      body.reason = options.reason;
+    }
+    return this.transport.request(
+      'POST',
+      `${this.paths.guardrailsHeldRoot(resolveKey(collectionKey))}/reject/`,
+      { jsonBody: body, allowRetries: false },
+    );
+  }
+
+  /** Screen up to 50 held revisions again; each is published only if `clean`. */
+  async rescreenHeldRevisions(
+    collectionKey: CollectionRef,
+    items: readonly HeldRevisionRef[],
+  ): Promise<GuardrailsBatchResult> {
+    return this.transport.request(
+      'POST',
+      `${this.paths.guardrailsHeldRoot(resolveKey(collectionKey))}/rescreen/`,
+      { jsonBody: { items: heldItems(items) }, allowRetries: false },
+    );
+  }
+
+  /** Read a collection's review backlog and this hour's screening budget. */
+  async getGuardrailsUsage(collectionKey: CollectionRef): Promise<GuardrailsUsage> {
+    return this.request('GET', `${this.paths.guardrailsUsageRoot(resolveKey(collectionKey))}/`);
+  }
+
+  /**
+   * List what the environment holds for a person to review, newest first. `kind` is
+   * `held` (the default) or `needs_review`; `status` applies to `held` only.
+   * `params` carries `limit` (at most 100) and `offset`.
+   */
+  async listGuardrailsReviewQueue(options?: {
+    kind?: 'held' | 'needs_review';
+    collection?: CollectionRef;
+    status?: HeldRevisionStatus;
+    params?: Record<string, any>;
+  }): Promise<GuardrailsReviewQueue> {
+    const params = { ...options?.params };
+    if (options?.kind !== undefined) params.kind = options.kind;
+    if (options?.collection !== undefined) params.collection = resolveKey(options.collection);
+    if (options?.status !== undefined) params.status = options.status;
+    return this.request('GET', `${this.paths.guardrailsReviewRoot()}/`, { params });
+  }
+
+  /** Read the team view of a revision: provenance, findings and review state. */
+  async getRevisionGuardrails(
+    collectionKey: CollectionRef,
+    resourceKey: ResourceRef,
+    revisionKey: RevisionRef,
+  ): Promise<RevisionGuardrails> {
+    const root = this.paths.revisionGuardrailsRoot(
+      resolveKey(collectionKey),
+      resolveKey(resourceKey),
+      resolveKey(revisionKey),
+    );
+    return this.request('GET', `${root}/`);
+  }
+
+  /**
+   * Vouch for a record's published content: a revision with the same data is created
+   * and published, with the caller as its origin. Never retried automatically.
+   */
+  async markResourceReviewed(
+    collectionKey: CollectionRef,
+    resourceKey: ResourceRef,
+  ): Promise<MarkReviewedResult> {
+    const root = this.paths.resourceGuardrailsRoot(
+      resolveKey(collectionKey),
+      resolveKey(resourceKey),
+    );
+    return this.transport.request('POST', `${root}/mark-reviewed/`, { allowRetries: false });
+  }
+
+  /** Read the wording the API uses for findings, states and writers. */
+  async getGuardrailsCatalog(): Promise<GuardrailsCatalog> {
+    return this.request('GET', `${this.paths.guardrailsCatalogRoot()}/`);
   }
 
   // ------------------------------------------------------------------ //

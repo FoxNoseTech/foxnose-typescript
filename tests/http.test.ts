@@ -174,6 +174,24 @@ describe('HttpTransport', () => {
     expect(headers['Authorization']).toBe('Bearer tok');
   });
 
+  it.each(['Authorization', 'authorization', 'AUTHORIZATION'])(
+    'passes the sent %s header to the 401 hook',
+    async (name) => {
+      globalThis.fetch = mockFetch([{ status: 401 }, { status: 200, body: {} }]);
+      const seen: Array<string | undefined> = [];
+      const auth = {
+        buildHeaders: () => ({ [name]: 'Bearer tok' }),
+        refreshAfterUnauthorized: (_s: number, _h: Headers, failed: string | undefined) => {
+          seen.push(failed);
+          return true;
+        },
+      };
+      const transport = new HttpTransport({ config: baseConfig, auth });
+      await transport.request('GET', '/test');
+      expect(seen).toEqual(['Bearer tok']);
+    },
+  );
+
   describe('error handling', () => {
     it('throws FoxnoseAPIError on 4xx', async () => {
       const fetchMock = mockFetch([
