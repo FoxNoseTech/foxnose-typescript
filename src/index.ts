@@ -6,7 +6,12 @@ export {
   SimpleKeyAuth,
   StaticTokenProvider,
 } from './auth/index.js';
-export type { AuthStrategy, RequestData, TokenProvider } from './auth/index.js';
+export type {
+  AuthStrategy,
+  RequestData,
+  SecureSignatureVersion,
+  TokenProvider,
+} from './auth/index.js';
 
 // Tenant tokens
 export {
