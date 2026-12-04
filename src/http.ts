@@ -94,6 +94,7 @@ export class HttpTransport {
       url,
       path: this.buildSigningPath(path, options?.params),
       body,
+      headers: { ...headers },
     };
 
     const authHeaders = this.auth.buildHeaders(requestData);

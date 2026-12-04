@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- **`Secure-V2` request signing** for `SecureKeyAuth`. The signature covers the method, path, query string, `Content-Type` and `If-Match` headers, body hash, timestamp and a random nonce, and is sent with `X-Fox-Date` and `X-Fox-Nonce`. A new timestamp, nonce and signature are made for every attempt, retries included. `SecureKeyAuth` takes `signatureVersion: 'v1' | 'v2'`.
+
+### Changed
+
+- `ManagementClient` signs with `Secure-V2` when it is given a `SecureKeyAuth` without an explicit `signatureVersion`. Pass `signatureVersion: 'v1'` to keep the earlier scheme. `FluxClient` is unchanged and signs with `v1`.
+
 ## [0.10.0] - 2026-12-07
 
 ### Added
