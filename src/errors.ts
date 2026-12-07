@@ -105,7 +105,7 @@ export class PlanExhaustedError extends FoxnoseAPIError {
  * Raised on HTTP 402 `files_quota_exceeded` when no file processing units are left.
  *
  * `reason` says what ran out, and the matching link is `upgradeUrl` or `raiseCapUrl`.
- * A refusal relayed by Flux carries the code only, so these fields are undefined there.
+ * A refusal to a Flux tenant token carries the code only, so these fields are undefined there.
  */
 export class FilesQuotaExceededError extends FoxnoseAPIError {
   readonly axis?: string;

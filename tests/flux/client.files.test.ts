@@ -11,6 +11,7 @@ import { AnonymousAuth } from '../../src/auth/anonymous.js';
 import type { AuthStrategy, RequestData } from '../../src/auth/types.js';
 import {
   FilesQuotaExceededError,
+  FilesQuotaUnavailableError,
   FoxnoseAPIError,
   FoxnoseTransportError,
   RateLimitExceededError,
@@ -122,10 +123,41 @@ describe('FluxClient — file uploads', () => {
       }
     });
 
-    it('a quota refusal relayed by Flux carries the code only', async () => {
+    it('a quota refusal relayed by Flux carries the quota fields', async () => {
       setupMockFetch(
         {
-          message: 'The upload request was refused',
+          message: 'The file processing quota is reached',
+          error_code: 'files_quota_exceeded',
+          detail: null,
+          axis: 'file_units',
+          reason: 'spend_cap_reached',
+          used_units: 5000,
+          included_units: 5000,
+          cap_usd: 38.0,
+          window_resets_at: '2027-01-01T00:00:00+00:00',
+          raise_cap_url: 'https://app.foxnose.net/cap',
+        },
+        402,
+      );
+      const error = await createClient()
+        .createUploadSignature(PATH)
+        .catch((e) => e);
+      expect(error).toBeInstanceOf(FilesQuotaExceededError);
+      expect(error.message).toContain('The file processing quota is reached');
+      expect(error.axis).toBe('file_units');
+      expect(error.reason).toBe('spend_cap_reached');
+      expect(error.usedUnits).toBe(5000);
+      expect(error.includedUnits).toBe(5000);
+      expect(error.capUsd).toBe(38);
+      expect(error.windowResetsAt).toBe('2027-01-01T00:00:00+00:00');
+      expect(error.raiseCapUrl).toBe('https://app.foxnose.net/cap');
+      expect(error.upgradeUrl).toBeUndefined();
+    });
+
+    it('a quota refusal to a tenant token carries the code only', async () => {
+      setupMockFetch(
+        {
+          message: 'The file processing quota is reached',
           error_code: 'files_quota_exceeded',
           detail: null,
         },
@@ -136,6 +168,26 @@ describe('FluxClient — file uploads', () => {
         .catch((e) => e);
       expect(error).toBeInstanceOf(FilesQuotaExceededError);
       expect(error.reason).toBeUndefined();
+      expect(error.axis).toBeUndefined();
+    });
+
+    it('an unreadable quota is a retryable 503', async () => {
+      globalThis.fetch = vi.fn(
+        async () =>
+          new Response(
+            JSON.stringify({
+              message: 'The file processing quota could not be read. Retry.',
+              error_code: 'files_quota_unavailable',
+              detail: null,
+            }),
+            { status: 503, headers: { 'Retry-After': '5' } },
+          ),
+      );
+      const error = await createClient()
+        .createUploadSignature(PATH)
+        .catch((e) => e);
+      expect(error).toBeInstanceOf(FilesQuotaUnavailableError);
+      expect(error.retryAfter).toBe(5);
     });
 
     it('surfaces a refusal as an API error', async () => {

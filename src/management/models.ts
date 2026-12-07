@@ -641,6 +641,16 @@ export interface PlanDetails {
   from?: string | null;
   to?: string | null;
   transferred?: string | null;
+  /**
+   * Whether file processing is part of the current billing period. Set on the
+   * active plan only.
+   */
+  file_units_enabled?: boolean | null;
+  /**
+   * The file units the current billing period includes. `null` means unlimited, or
+   * file processing is not enabled. Set on the active plan only.
+   */
+  file_units_allowance?: number | null;
   limits: PlanLimits;
 }
 
