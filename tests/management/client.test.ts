@@ -96,11 +96,16 @@ describe('ManagementClient', () => {
     });
 
     it('getOrganizationPlan', async () => {
-      const plan = { active_plan: { code: 'pro' }, next_plan: { code: 'pro' } };
+      const plan = {
+        active_plan: { code: 'pro', file_units_enabled: true, file_units_allowance: 5000 },
+        next_plan: { code: 'pro' },
+      };
       const fetchMock = setupMockFetch(plan);
       const client = createClient();
       const result = await client.getOrganizationPlan('org-1');
       expect(result).toEqual(plan);
+      expect(result.active_plan.file_units_enabled).toBe(true);
+      expect(result.active_plan.file_units_allowance).toBe(5000);
       expect(fetchMock.mock.calls[0][0]).toContain('/organizations/org-1/plan/');
     });
 
