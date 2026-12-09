@@ -134,12 +134,10 @@ describe('SecureKeyAuth', () => {
     expect(() => new SecureKeyAuth('pubkey', '')).toThrow('publicKey and privateKey are required');
   });
 
-  it('throws on invalid private key when signing', () => {
-    // Invalid DER data won't be caught until signing time with node:crypto
-    const auth = new SecureKeyAuth('pubkey', 'not-valid-base64-der', {
-      clock: () => new Date('2024-06-15T12:00:00Z'),
-    });
-    expect(() => auth.buildHeaders(dummyRequest)).toThrow();
+  it('throws on an invalid private key when constructed', () => {
+    expect(() => new SecureKeyAuth('pubkey', 'not-valid-base64-der')).toThrow(
+      'Failed to load private key',
+    );
   });
 
   it('falls back to request.path when url is not a valid URL', () => {

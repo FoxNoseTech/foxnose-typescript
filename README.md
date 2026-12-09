@@ -628,6 +628,20 @@ import { SecureKeyAuth } from '@foxnose/sdk';
 const auth = new SecureKeyAuth('public-key', 'base64-der-private-key');
 ```
 
+`ManagementClient` signs requests with `Secure-V2`. The signature covers the method, the path, the query string, the `Content-Type` and `If-Match` headers, the SHA-256 of the body, a timestamp and a random nonce, and is sent with the `X-Fox-Date` and `X-Fox-Nonce` headers. Every attempt, a retry included, gets a new timestamp, nonce and signature.
+
+To sign with the earlier `Secure` scheme (path, body hash and `Date` header), pass `signatureVersion: 'v1'`:
+
+```typescript
+const auth = new SecureKeyAuth('public-key', 'base64-der-private-key', {
+  signatureVersion: 'v1',
+});
+```
+
+`FluxClient` signs with `Secure` (v1). Flux does not accept `Secure-V2`, so a `SecureKeyAuth` created with `signatureVersion: 'v2'` makes the `FluxClient` constructor throw.
+
+The private key must be an ECDSA P-256 key; any other key makes the `SecureKeyAuth` constructor throw `FoxnoseAuthError`.
+
 ### Anonymous Auth
 
 For unauthenticated endpoints.

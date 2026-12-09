@@ -1,3 +1,4 @@
+import { SecureKeyAuth } from '../auth/secure.js';
 import type { AuthStrategy } from '../auth/types.js';
 import type { RetryConfig } from '../config.js';
 import { createConfig } from '../config.js';
@@ -407,7 +408,10 @@ export class ManagementClient {
     });
     this.transport = new HttpTransport({
       config,
-      auth: options.auth,
+      auth:
+        options.auth instanceof SecureKeyAuth
+          ? options.auth.withDefaultVersion('v2')
+          : options.auth,
       retryConfig: options.retryConfig,
     });
     this.paths = managementPaths(options.environmentKey);

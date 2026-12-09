@@ -6,6 +6,8 @@ export interface RequestData {
   url: string;
   path: string;
   body: Uint8Array;
+  /** Headers the request is sent with, before auth headers are added. */
+  headers?: Record<string, string>;
 }
 
 /**

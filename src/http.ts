@@ -63,16 +63,15 @@ export class HttpTransport {
       headers?: Record<string, string>;
     },
   ): { url: string; init: RequestInit; body: Uint8Array } {
+    // Header names are case-insensitive: `content-type` from the caller must replace
+    // the default `Content-Type`, not be sent beside it (fetch would join the two
+    // values, and a signature would cover a value that differs from the one sent).
     const headers: Record<string, string> = {};
-
-    if (this.config.defaultHeaders) {
-      Object.assign(headers, this.config.defaultHeaders);
+    mergeHeaders(headers, this.config.defaultHeaders);
+    if (getHeader(headers, 'User-Agent') === undefined) {
+      headers['User-Agent'] = this.config.userAgent;
     }
-    headers['User-Agent'] = headers['User-Agent'] ?? this.config.userAgent;
-
-    if (options?.headers) {
-      Object.assign(headers, options.headers);
-    }
+    mergeHeaders(headers, options?.headers);
 
     let body: Uint8Array = new Uint8Array(0);
     let bodyInit: string | Uint8Array | undefined;
@@ -81,7 +80,9 @@ export class HttpTransport {
       const jsonStr = JSON.stringify(options.jsonBody);
       body = new TextEncoder().encode(jsonStr);
       bodyInit = jsonStr;
-      headers['Content-Type'] = headers['Content-Type'] ?? 'application/json';
+      if (getHeader(headers, 'Content-Type') === undefined) {
+        headers['Content-Type'] = 'application/json';
+      }
     } else if (options?.content) {
       body = options.content;
       bodyInit = options.content;
@@ -94,12 +95,10 @@ export class HttpTransport {
       url,
       path: this.buildSigningPath(path, options?.params),
       body,
+      headers: { ...headers },
     };
 
-    const authHeaders = this.auth.buildHeaders(requestData);
-    if (authHeaders) {
-      Object.assign(headers, authHeaders);
-    }
+    mergeHeaders(headers, this.auth.buildHeaders(requestData));
 
     const init: RequestInit = {
       method: method.toUpperCase(),
@@ -315,5 +314,35 @@ export class HttpTransport {
 
   private sleep(ms: number): Promise<void> {
     return new Promise((resolve) => setTimeout(resolve, ms));
+  }
+}
+
+/** Value of the header `name` in any letter case; `undefined` when absent. */
+function getHeader(headers: Record<string, string>, name: string): string | undefined {
+  const lower = name.toLowerCase();
+  for (const [key, value] of Object.entries(headers)) {
+    if (key.toLowerCase() === lower) {
+      return value;
+    }
+  }
+  return undefined;
+}
+
+/** Copy `extra` into `headers`; a name already present in another letter case is replaced. */
+function mergeHeaders(
+  headers: Record<string, string>,
+  extra: Record<string, string> | undefined,
+): void {
+  if (!extra) {
+    return;
+  }
+  for (const [name, value] of Object.entries(extra)) {
+    const lower = name.toLowerCase();
+    for (const key of Object.keys(headers)) {
+      if (key.toLowerCase() === lower) {
+        delete headers[key];
+      }
+    }
+    headers[name] = value;
   }
 }

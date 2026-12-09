@@ -7,6 +7,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.11.0] - 2026-12-09
+
+### Added
+
+- **`Secure-V2` request signing** for `SecureKeyAuth`. The signature covers the method, path, query string, `Content-Type` and `If-Match` headers, body hash, timestamp and a random nonce, and is sent with `X-Fox-Date` and `X-Fox-Nonce`. A new timestamp, nonce and signature are made for every attempt, retries included. `SecureKeyAuth` takes `signatureVersion: 'v1' | 'v2'`.
+- `RequestData.headers`: the headers a request is sent with, so an auth strategy can sign them.
+
+### Changed
+
+- `ManagementClient` signs with `Secure-V2` when it is given a `SecureKeyAuth` without an explicit `signatureVersion`. Pass `signatureVersion: 'v1'` to keep the earlier scheme. `FluxClient` signs with `v1`, and throws when given a `SecureKeyAuth` with `signatureVersion: 'v2'`, which Flux does not accept.
+- `SecureKeyAuth` checks the private key when it is created and throws `FoxnoseAuthError` unless it is an ECDSA P-256 key. An unreadable key used to fail only at the first request.
+- With `Secure-V2`, a request with an empty `If-Match` header throws `FoxnoseAuthError` before it is sent: the server refuses an empty `If-Match`.
+- With `Secure-V2`, a query string with a malformed percent-escape, a query name or value that is not UTF-8 once decoded, and a path that is not UTF-8 once decoded throw `FoxnoseAuthError` before the request is sent, since the server refuses them. A CR or LF in a signed header value also throws `FoxnoseAuthError`.
+
+### Fixed
+
+- Request headers are merged without regard to letter case, so a per-call `content-type` replaces the default `Content-Type` instead of being sent beside it.
+
 ## [0.10.0] - 2026-12-07
 
 ### Added
