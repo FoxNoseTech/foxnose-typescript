@@ -7,9 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.11.0] - 2026-12-09
+
 ### Added
 
 - **`Secure-V2` request signing** for `SecureKeyAuth`. The signature covers the method, path, query string, `Content-Type` and `If-Match` headers, body hash, timestamp and a random nonce, and is sent with `X-Fox-Date` and `X-Fox-Nonce`. A new timestamp, nonce and signature are made for every attempt, retries included. `SecureKeyAuth` takes `signatureVersion: 'v1' | 'v2'`.
+- `RequestData.headers`: the headers a request is sent with, so an auth strategy can sign them.
 
 ### Changed
 
