@@ -1,7 +1,7 @@
 {
   "name": "@foxnose/sdk",
   "version": "0.11.0",
-  "description": "Official FoxNose SDK for TypeScript and JavaScript",
+  "description": "Official TypeScript SDK for FoxNose, a hosted database for AI agents with built-in scam checks.",
   "license": "Apache-2.0",
   "type": "module",
   "main": "./dist/index.cjs",
@@ -40,14 +40,15 @@
   },
   "keywords": [
     "foxnose",
-    "cms",
-    "headless-cms",
-    "content-management",
-    "api-client",
-    "sdk",
-    "llm",
+    "ai-agents",
     "rag",
-    "vector-search"
+    "mcp",
+    "hybrid-search",
+    "vector-search",
+    "prompt-injection",
+    "data-isolation",
+    "sdk",
+    "typescript"
   ],
   "repository": {
     "type": "git",
