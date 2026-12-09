@@ -1,4 +1,5 @@
-import { createHash, createSign, randomBytes } from 'node:crypto';
+import { createHash, createPrivateKey, createSign, randomBytes } from 'node:crypto';
+import type { KeyObject } from 'node:crypto';
 
 import { FoxnoseAuthError } from '../errors.js';
 import type { AuthStrategy, RequestData } from './types.js';
@@ -23,9 +24,11 @@ function encodeBytes(bytes: Uint8Array, keepSlash: boolean): string {
   return out;
 }
 
-/** Percent-decode to bytes, then percent-encode every byte but `A-Za-z0-9-._~` and `/`. */
-export function canonicalPath(rawPath: string): string {
-  const input = new TextEncoder().encode(rawPath || '/');
+const MALFORMED_ESCAPE = /%(?![0-9A-Fa-f]{2})/;
+
+/** Percent-decode `raw` to bytes; a `%` not followed by two hex digits stays as it is. */
+function percentDecode(raw: string): Uint8Array {
+  const input = new TextEncoder().encode(raw);
   const decoded: number[] = [];
   const isHex = (c: number) =>
     (c >= 0x30 && c <= 0x39) || (c >= 0x41 && c <= 0x46) || (c >= 0x61 && c <= 0x66);
@@ -37,20 +40,59 @@ export function canonicalPath(rawPath: string): string {
       decoded.push(input[i]);
     }
   }
-  return encodeBytes(Uint8Array.from(decoded), true) || '/';
+  return Uint8Array.from(decoded);
 }
 
-/** Form-decode the query as sent, re-encode names and values, stable-sort by name. */
+/**
+ * Percent-decode to bytes, then percent-encode every byte but `A-Za-z0-9-._~` and `/`.
+ * A path that is not UTF-8 once decoded is refused: the server cannot verify it.
+ */
+export function canonicalPath(rawPath: string): string {
+  const decoded = percentDecode(rawPath || '/');
+  try {
+    new TextDecoder('utf-8', { fatal: true }).decode(decoded);
+  } catch {
+    throw new FoxnoseAuthError(
+      'The request path is not valid UTF-8 once percent-decoded and cannot be signed with Secure-V2',
+    );
+  }
+  return encodeBytes(decoded, true) || '/';
+}
+
+/**
+ * Form-decode the query as sent, re-encode names and values, stable-sort by name.
+ * Like the server, it refuses a malformed percent-escape and a name or value that is
+ * not UTF-8 once decoded (or holds U+FFFD).
+ */
 export function canonicalQuery(rawQuery: string): string {
   const query = rawQuery.startsWith('?') ? rawQuery.slice(1) : rawQuery;
   if (!query) {
     return '';
   }
-  const enc = new TextEncoder();
+  if (MALFORMED_ESCAPE.test(query)) {
+    throw new FoxnoseAuthError(
+      'The query string has a malformed percent-escape and cannot be signed with Secure-V2',
+    );
+  }
+  const decode = (part: string): Uint8Array => {
+    const bytes = percentDecode(part.replace(/\+/g, ' '));
+    if (new TextDecoder('utf-8').decode(bytes).includes('\uFFFD')) {
+      throw new FoxnoseAuthError(
+        'The query string is not valid UTF-8 once percent-decoded and cannot be signed with Secure-V2',
+      );
+    }
+    return bytes;
+  };
   const pairs: Array<[string, string]> = [];
-  new URLSearchParams(query).forEach((value, name) => {
-    pairs.push([encodeBytes(enc.encode(name), false), encodeBytes(enc.encode(value), false)]);
-  });
+  for (const segment of query.split('&')) {
+    if (!segment) {
+      continue;
+    }
+    const cut = segment.indexOf('=');
+    const name = cut < 0 ? segment : segment.slice(0, cut);
+    const value = cut < 0 ? '' : segment.slice(cut + 1);
+    pairs.push([encodeBytes(decode(name), false), encodeBytes(decode(value), false)]);
+  }
   pairs.sort((a, b) => (a[0] < b[0] ? -1 : a[0] > b[0] ? 1 : 0));
   return pairs.map(([n, v]) => `${n}=${v}`).join('&');
 }
@@ -58,7 +100,7 @@ export function canonicalQuery(rawQuery: string): string {
 function headerValue(value: string | undefined): string {
   const v = (value ?? '').replace(/^[ \t]+|[ \t]+$/g, '');
   if (/[\r\n]/.test(v)) {
-    throw new Error('Header values signed by Secure-V2 must not contain CR or LF');
+    throw new FoxnoseAuthError('Header values signed by Secure-V2 must not contain CR or LF');
   }
   return v;
 }
@@ -108,11 +150,12 @@ export function buildSignatureV2Payload(parts: {
  * v1 signs `<path>|<sha256(body)>|<timestamp>`. v2 signs method, path, query, body
  * hash, timestamp and a per-request nonce, and every call of `buildHeaders` uses a
  * fresh timestamp and nonce. `signatureVersion` defaults to `'v1'`; `ManagementClient`
- * uses `'v2'` when none is given.
+ * uses `'v2'` when none is given; `FluxClient` refuses `'v2'`, which Flux does not
+ * accept. The private key must be an ECDSA P-256 key (base64 DER, PKCS#8 or SEC1).
  */
 export class SecureKeyAuth implements AuthStrategy {
   private readonly publicKey: string;
-  private readonly privateKeyPem: string;
+  private readonly privateKey: KeyObject;
   private readonly clock: Clock;
   private readonly privateKeyB64: string;
   private readonly explicitVersion: SecureSignatureVersion | undefined;
@@ -137,13 +180,19 @@ export class SecureKeyAuth implements AuthStrategy {
 
     try {
       // The private key comes as base64-encoded DER. Convert to PEM for node:crypto.
-      const derB64 = privateKey;
-      this.privateKeyPem =
+      this.privateKey = createPrivateKey(
         `-----BEGIN EC PRIVATE KEY-----\n` +
-        derB64.match(/.{1,64}/g)!.join('\n') +
-        `\n-----END EC PRIVATE KEY-----`;
+          privateKey.match(/.{1,64}/g)!.join('\n') +
+          `\n-----END EC PRIVATE KEY-----`,
+      );
     } catch (err) {
       throw new FoxnoseAuthError(`Failed to load private key: ${err}`);
+    }
+    if (
+      this.privateKey.asymmetricKeyType !== 'ec' ||
+      this.privateKey.asymmetricKeyDetails?.namedCurve !== 'prime256v1'
+    ) {
+      throw new FoxnoseAuthError('The private key must be an ECDSA P-256 key');
     }
   }
 
@@ -161,11 +210,21 @@ export class SecureKeyAuth implements AuthStrategy {
     });
   }
 
+  /** The strategy `FluxClient` uses: Flux accepts `v1` only, so `v2` is refused. */
+  forFlux(): SecureKeyAuth {
+    if (this.signatureVersion === 'v2') {
+      throw new Error(
+        "Flux does not accept Secure-V2: use signatureVersion 'v1' or leave it unset for FluxClient",
+      );
+    }
+    return this;
+  }
+
   private sign(data: string): string {
     const signer = createSign('SHA256');
     signer.update(data);
     signer.end();
-    return signer.sign({ key: this.privateKeyPem, dsaEncoding: 'der' }).toString('base64');
+    return signer.sign({ key: this.privateKey, dsaEncoding: 'der' }).toString('base64');
   }
 
   private buildHeadersV2(request: RequestData): Record<string, string> {
@@ -173,7 +232,15 @@ export class SecureKeyAuth implements AuthStrategy {
     const timestamp = this.clock()
       .toISOString()
       .replace(/\.\d{3}Z$/, 'Z');
-    const nonce = randomBytes(16).toString('base64url');
+    // 43 URL-safe characters carrying 256 random bits; core accepts [A-Za-z0-9_-]{22,64}.
+    const nonce = randomBytes(32).toString('base64url');
+    const ifMatch = findHeader(request.headers, 'If-Match');
+    if (ifMatch !== undefined && !ifMatch.replace(/^[ \t]+|[ \t]+$/g, '')) {
+      // Core refuses an empty If-Match: it would sign the same as an absent one.
+      throw new FoxnoseAuthError(
+        'An empty If-Match header is refused by the server; omit it instead',
+      );
+    }
 
     let path: string;
     let query: string;
@@ -196,7 +263,7 @@ export class SecureKeyAuth implements AuthStrategy {
       timestamp,
       nonce,
       contentType: findHeader(request.headers, 'Content-Type'),
-      ifMatch: findHeader(request.headers, 'If-Match'),
+      ifMatch,
     });
     return {
       Authorization: `Secure-V2 ${this.publicKey}:${this.sign(payload)}`,
@@ -231,7 +298,7 @@ export class SecureKeyAuth implements AuthStrategy {
     signer.end();
 
     const signatureBuffer = signer.sign({
-      key: this.privateKeyPem,
+      key: this.privateKey,
       dsaEncoding: 'der',
     });
     const signatureB64 = signatureBuffer.toString('base64');

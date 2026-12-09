@@ -1,4 +1,5 @@
 import { createHash, createVerify, generateKeyPairSync } from 'node:crypto';
+import { FoxnoseAuthError } from '../../src/errors.js';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   SecureKeyAuth,
@@ -13,11 +14,11 @@ import { FluxClient } from '../../src/flux/client.js';
 
 const EMPTY_SHA = 'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855';
 
-function keys() {
+function keys(namedCurve = 'prime256v1', type: 'sec1' | 'pkcs8' = 'sec1') {
   const { publicKey, privateKey } = generateKeyPairSync('ec', {
-    namedCurve: 'prime256v1',
+    namedCurve,
     publicKeyEncoding: { type: 'spki', format: 'pem' },
-    privateKeyEncoding: { type: 'sec1', format: 'der' },
+    privateKeyEncoding: { type, format: 'der' },
   });
   return { privateKey: (privateKey as Buffer).toString('base64'), verifyKey: publicKey as string };
 }
@@ -75,6 +76,35 @@ describe('Secure-V2 canonicalisation', () => {
     expect(canonicalQuery('a+b=c+d')).toBe('a%20b=c%20d');
     expect(canonicalQuery('')).toBe('');
     expect(canonicalQuery('?')).toBe('');
+    expect(canonicalQuery('&&a=b=c&')).toBe('a=b%3Dc');
+  });
+
+  it.each(['a=%', 'a=%2', 'a=%GG', '%zz=1'])(
+    'refuses the malformed percent-escape in %j, as the server does',
+    (query) => {
+      expect(() => canonicalQuery(query)).toThrow(FoxnoseAuthError);
+      expect(() => canonicalQuery(query)).toThrow('malformed percent-escape');
+    },
+  );
+
+  it.each(['a=%FF', '%C3=1', 'a=%EF%BF%BD', 'a=\uFFFD'])(
+    'refuses %j: not UTF-8 or U+FFFD once decoded, which the server refuses',
+    (query) => {
+      expect(() => canonicalQuery(query)).toThrow(FoxnoseAuthError);
+      expect(() => canonicalQuery(query)).toThrow('not valid UTF-8');
+    },
+  );
+
+  it('refuses a path that is not UTF-8 once decoded', () => {
+    expect(() => canonicalPath('/a/%FF')).toThrow(FoxnoseAuthError);
+    expect(() => canonicalPath('/a/%C3')).toThrow('not valid UTF-8');
+  });
+
+  it('refuses to sign a request whose query the server would refuse', () => {
+    const auth = new SecureKeyAuth('pub', keys().privateKey, { signatureVersion: 'v2' });
+    expect(() => auth.buildHeaders(request('https://api.test/v1/x?a=%FF'))).toThrow(
+      FoxnoseAuthError,
+    );
   });
 });
 
@@ -140,6 +170,9 @@ describe('SecureKeyAuth v2', () => {
       h['X-Fox-Nonce'],
     ].join('\n');
     expect(verifies(k.verifyKey, payload, h.Authorization)).toBe(true);
+    expect(() =>
+      auth.buildHeaders(request('https://api.test/v1/x', { headers: { 'If-Match': 'a\nb' } })),
+    ).toThrow(FoxnoseAuthError);
     expect(() =>
       auth.buildHeaders(request('https://api.test/v1/x', { headers: { 'If-Match': 'a\nb' } })),
     ).toThrow(/CR or LF/);
@@ -285,5 +318,132 @@ describe('version selection', () => {
       expect(canonicalQuery(u.search)).toBe('q=x%20y%21&s=1');
       expect(verifies(k.verifyKey, payload, sigs[i]!)).toBe(true);
     });
+  });
+});
+
+describe('checks shared with the Python SDK and core', () => {
+  let originalFetch: typeof globalThis.fetch;
+  beforeEach(() => {
+    originalFetch = globalThis.fetch;
+  });
+  afterEach(() => {
+    globalThis.fetch = originalFetch;
+    vi.restoreAllMocks();
+  });
+
+  it('makes a nonce core accepts, carrying at least 128 random bits', () => {
+    const auth = new SecureKeyAuth('pub', keys().privateKey, { signatureVersion: 'v2' });
+    const nonces = new Set<string>();
+    for (let i = 0; i < 50; i++) {
+      const nonce = auth.buildHeaders(request('https://api.test/v1/x'))['X-Fox-Nonce'];
+      expect(nonce).toMatch(/^[A-Za-z0-9_-]{22,64}$/);
+      expect(Buffer.from(nonce, 'base64url').length * 8).toBeGreaterThanOrEqual(128);
+      nonces.add(nonce);
+    }
+    expect(nonces.size).toBe(50);
+  });
+
+  it('accepts a P-256 key in PKCS#8, the format core issues', () => {
+    const k = keys('prime256v1', 'pkcs8');
+    const auth = new SecureKeyAuth('pub', k.privateKey, { signatureVersion: 'v2' });
+    const h = auth.buildHeaders(request('https://api.test/v1/x'));
+    const payload = buildSignatureV2Payload({
+      method: 'GET',
+      path: '/v1/x',
+      query: '',
+      body: new Uint8Array(0),
+      timestamp: h['X-Fox-Date'],
+      nonce: h['X-Fox-Nonce'],
+    });
+    expect(verifies(k.verifyKey, payload, h.Authorization)).toBe(true);
+  });
+
+  it.each([
+    ['secp384r1', 'pkcs8'],
+    ['secp256k1', 'sec1'],
+  ] as const)('refuses a %s key', (curve, type) => {
+    const make = () => new SecureKeyAuth('pub', keys(curve, type).privateKey);
+    expect(make).toThrow(FoxnoseAuthError);
+    expect(make).toThrow('The private key must be an ECDSA P-256 key');
+  });
+
+  it('refuses a key that is not EC', () => {
+    const { privateKey } = generateKeyPairSync('rsa', {
+      modulusLength: 1024,
+      privateKeyEncoding: { type: 'pkcs1', format: 'der' },
+      publicKeyEncoding: { type: 'spki', format: 'pem' },
+    });
+    expect(() => new SecureKeyAuth('pub', (privateKey as Buffer).toString('base64'))).toThrow(
+      FoxnoseAuthError,
+    );
+  });
+
+  it.each(['', ' ', ' \t '])('refuses an empty If-Match (%j) with v2', (value) => {
+    const auth = new SecureKeyAuth('pub', keys().privateKey, { signatureVersion: 'v2' });
+    expect(() =>
+      auth.buildHeaders(request('https://api.test/v1/x', { headers: { 'if-match': value } })),
+    ).toThrow('An empty If-Match header is refused by the server');
+  });
+
+  it('signs a non-empty If-Match and an absent one', () => {
+    const auth = new SecureKeyAuth('pub', keys().privateKey, { signatureVersion: 'v2' });
+    expect(
+      auth.buildHeaders(request('https://api.test/v1/x', { headers: { 'If-Match': ' "3" ' } }))
+        .Authorization,
+    ).toMatch(/^Secure-V2 /);
+    expect(auth.buildHeaders(request('https://api.test/v1/x')).Authorization).toMatch(
+      /^Secure-V2 /,
+    );
+  });
+
+  it('FluxClient refuses an explicit v2 and keeps an explicit v1', () => {
+    const k = keys();
+    expect(
+      () =>
+        new FluxClient({
+          baseUrl: 'https://flux.test',
+          apiPrefix: 'p',
+          auth: new SecureKeyAuth('pub', k.privateKey, { signatureVersion: 'v2' }),
+        }),
+    ).toThrow('Flux does not accept Secure-V2');
+    expect(
+      () =>
+        new FluxClient({
+          baseUrl: 'https://flux.test',
+          apiPrefix: 'p',
+          auth: new SecureKeyAuth('pub', k.privateKey, { signatureVersion: 'v1' }),
+        }),
+    ).not.toThrow();
+  });
+
+  it('signs the one Content-Type it sends when the caller spells it in lower case', async () => {
+    const k = keys();
+    const seen: Array<{ headers: Headers }> = [];
+    globalThis.fetch = vi.fn(async (_url: any, init?: RequestInit) => {
+      seen.push({ headers: new Headers(init?.headers) });
+      return new Response('{}', { status: 200 });
+    }) as typeof fetch;
+    const transport = new HttpTransport({
+      config: { baseUrl: 'https://api.test', timeout: 1000, userAgent: 'ua' },
+      auth: new SecureKeyAuth('pub', k.privateKey, { signatureVersion: 'v2' }),
+    });
+    await transport.request('PATCH', '/v1/x', {
+      jsonBody: { a: 1 },
+      headers: { 'content-type': 'application/merge-patch+json', 'if-match': '"4"' },
+    });
+
+    const sent = seen[0].headers;
+    expect(sent.get('content-type')).toBe('application/merge-patch+json');
+    const payload = buildSignatureV2Payload({
+      method: 'PATCH',
+      path: '/v1/x',
+      query: '',
+      body: new TextEncoder().encode('{"a":1}'),
+      timestamp: sent.get('x-fox-date')!,
+      nonce: sent.get('x-fox-nonce')!,
+      contentType: sent.get('content-type')!,
+      ifMatch: sent.get('if-match')!,
+    });
+    expect(verifies(k.verifyKey, payload, sent.get('authorization')!)).toBe(true);
   });
 });

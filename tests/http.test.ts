@@ -159,6 +159,35 @@ describe('HttpTransport', () => {
     expect(headers['X-Key']).toBe('override');
   });
 
+  it('merges header names case-insensitively, the later value winning', async () => {
+    const fetchMock = mockFetch([{ status: 200, body: {} }]);
+    globalThis.fetch = fetchMock;
+
+    const transport = new HttpTransport({
+      config: { ...baseConfig, defaultHeaders: { 'x-key': 'default', 'user-agent': 'custom/2' } },
+      auth: { buildHeaders: () => ({ authorization: 'Bearer tok' }) },
+    });
+    await transport.request('POST', '/test', {
+      jsonBody: { a: 1 },
+      headers: {
+        'X-Key': 'override',
+        'content-type': 'application/merge-patch+json',
+        Authorization: 'x',
+      },
+    });
+
+    const [, init] = fetchMock.mock.calls[0];
+    expect(init?.headers).toEqual({
+      'user-agent': 'custom/2',
+      'X-Key': 'override',
+      'content-type': 'application/merge-patch+json',
+      authorization: 'Bearer tok',
+    });
+    const sent = new Headers(init?.headers);
+    expect(sent.get('content-type')).toBe('application/merge-patch+json');
+    expect(sent.get('x-key')).toBe('override');
+  });
+
   it('applies auth headers', async () => {
     const fetchMock = mockFetch([{ status: 200, body: {} }]);
     globalThis.fetch = fetchMock;

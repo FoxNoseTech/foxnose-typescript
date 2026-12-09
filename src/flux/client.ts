@@ -1,3 +1,4 @@
+import { SecureKeyAuth } from '../auth/secure.js';
 import type { AuthStrategy } from '../auth/types.js';
 import type { RetryConfig } from '../config.js';
 import { createConfig } from '../config.js';
@@ -135,7 +136,8 @@ export class FluxClient {
     });
     this.transport = new HttpTransport({
       config,
-      auth: options.auth,
+      // Flux verifies `Secure` (v1) only: an explicit `signatureVersion: 'v2'` throws.
+      auth: options.auth instanceof SecureKeyAuth ? options.auth.forFlux() : options.auth,
       retryConfig: options.retryConfig,
     });
   }

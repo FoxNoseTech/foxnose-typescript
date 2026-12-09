@@ -638,7 +638,9 @@ const auth = new SecureKeyAuth('public-key', 'base64-der-private-key', {
 });
 ```
 
-`FluxClient` signs with `Secure` (v1) unless you pass `signatureVersion: 'v2'`.
+`FluxClient` signs with `Secure` (v1). Flux does not accept `Secure-V2`, so a `SecureKeyAuth` created with `signatureVersion: 'v2'` makes the `FluxClient` constructor throw.
+
+The private key must be an ECDSA P-256 key; any other key makes the `SecureKeyAuth` constructor throw `FoxnoseAuthError`.
 
 ### Anonymous Auth
 
